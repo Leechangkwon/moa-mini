@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.zeronate.moamini.server</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/opt/moa-mini/.venv/bin/python</string>
+        <string>-m</string>
+        <string>apps.web.server</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>/opt/moa-mini</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>MOA_DATA_ROOT</key>
+        <string>/opt/moa-mini/data</string>
+        <key>MOA_DEV_LOCALHOST</key>
+        <string>0</string>
+        <key>MOA_COOKIE_SECURE</key>
+        <string>1</string>
+    </dict>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>/opt/moa-mini/data/logs/server.stdout.log</string>
+    <key>StandardErrorPath</key>
+    <string>/opt/moa-mini/data/logs/server.stderr.log</string>
+</dict>
+</plist>

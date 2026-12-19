@@ -1,0 +1,56 @@
+[build-system]
+requires = ["setuptools>=69.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "moa-mini"
+version = "0.1.0"
+description = "Mac mini standalone self-evolving data archive, hospital/executive reporting, and IR Data Room platform for Zeronate"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "sqlalchemy>=2.0.35",
+    "alembic>=1.14.0",
+    "duckdb>=1.1.3",
+    "pydantic>=2.10.0",
+    "argon2-cffi>=23.1.0",
+    "pyotp>=2.9.0",
+    "webauthn>=2.3.0",
+    "httpx>=0.28.0",
+    "pyyaml>=6.0.2",
+    "mcp>=1.2.0",
+]
+
+[project.optional-dependencies]
+connectors = [
+    "dlt>=1.4.0",
+    "markitdown>=0.1.0",
+    "pypdf>=5.1.0",
+    "openpyxl>=3.1.5",
+]
+postgres = [
+    "psycopg[binary]>=3.2.0",
+    "pgvector>=0.3.6",
+]
+dev = [
+    "pytest>=8.3.0",
+    "ruff>=0.8.0",
+    "bandit>=1.8.0",
+    "playwright>=1.49.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+src = ["apps", "harness", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "S"]
+ignore = ["E501"]

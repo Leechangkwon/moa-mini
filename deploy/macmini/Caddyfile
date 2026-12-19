@@ -1,0 +1,19 @@
+# MOA-Mini Production Reverse Proxy (Tailscale HTTPS / Private Domain)
+# Replace moa.zeronate.internal with your Tailscale MagicDNS hostname or domain.
+
+{$MOA_PUBLIC_HOST:localhost} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	reverse_proxy 127.0.0.1:8787 {
+		header_up X-Forwarded-Proto {scheme}
+		header_up X-Real-IP {remote_host}
+	}
+}

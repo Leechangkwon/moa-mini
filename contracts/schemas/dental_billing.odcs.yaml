@@ -1,0 +1,84 @@
+apiVersion: v3.0.0
+kind: DataContract
+id: dental_billing
+version: 1.0.0
+status: active
+domain: dental
+owner: zeronate-data-platform
+primary_key:
+  - entity_id
+  - paid_date
+  - receipt_no
+phi_policy:
+  drop_columns:
+    - patient_name
+    - rrn
+    - phone
+    - email
+    - birth_date
+    - diagnosis_name
+  pseudonymize_columns:
+    - patient_id
+    - chart_no
+schema:
+  columns:
+    - name: entity_id
+      type: string
+      required: true
+    - name: country_code
+      type: string
+      required: true
+    - name: currency_code
+      type: string
+      required: true
+    - name: fx_rate_date
+      type: date
+      required: true
+    - name: amount_local
+      type: decimal
+      required: true
+    - name: amount_reporting_usd
+      type: decimal
+      required: true
+    - name: _lineage_sha256
+      type: string
+      required: true
+    - name: paid_date
+      type: date
+      required: true
+    - name: receipt_no
+      type: string
+      required: true
+    - name: patient_token
+      type: string
+      required: true
+    - name: provider_code
+      type: string
+      required: true
+    - name: covered_amount
+      type: decimal
+      required: true
+      non_negative: true
+    - name: non_covered_amount
+      type: decimal
+      required: true
+      non_negative: true
+    - name: total_amount
+      type: decimal
+      required: true
+      non_negative: true
+    - name: refund_amount
+      type: decimal
+      required: true
+      non_negative: true
+dq_rules:
+  unique_key: true
+  non_negative_columns:
+    - covered_amount
+    - non_covered_amount
+    - total_amount
+    - refund_amount
+  formulas:
+    - name: billing_total_identity
+      expr: total_amount == covered_amount + non_covered_amount
+      tolerance: 0.01

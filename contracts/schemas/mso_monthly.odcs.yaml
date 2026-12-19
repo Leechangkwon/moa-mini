@@ -1,0 +1,76 @@
+apiVersion: v3.0.0
+kind: DataContract
+id: mso_monthly
+version: 1.0.0
+status: active
+domain: mso
+owner: zeronate-finance-platform
+primary_key:
+  - entity_id
+  - report_month
+phi_policy:
+  drop_columns:
+    - employee_name
+    - rrn
+    - bank_account
+  pseudonymize_columns:
+    - vendor_contact_id
+schema:
+  columns:
+    - name: entity_id
+      type: string
+      required: true
+    - name: country_code
+      type: string
+      required: true
+    - name: currency_code
+      type: string
+      required: true
+    - name: fx_rate_date
+      type: date
+      required: true
+    - name: amount_local
+      type: decimal
+      required: true
+    - name: amount_reporting_usd
+      type: decimal
+      required: true
+    - name: _lineage_sha256
+      type: string
+      required: true
+    - name: report_month
+      type: string
+      required: true
+    - name: revenue
+      type: decimal
+      required: true
+      non_negative: true
+    - name: direct_cost
+      type: decimal
+      required: true
+      non_negative: true
+    - name: opex
+      type: decimal
+      required: true
+      non_negative: true
+    - name: ebitda
+      type: decimal
+      required: true
+    - name: cash_balance
+      type: decimal
+      required: true
+    - name: ar_overdue_30d
+      type: decimal
+      required: true
+      non_negative: true
+dq_rules:
+  unique_key: true
+  non_negative_columns:
+    - revenue
+    - direct_cost
+    - opex
+    - ar_overdue_30d
+  formulas:
+    - name: mso_ebitda_identity
+      expr: ebitda == revenue - direct_cost - opex
+      tolerance: 0.01

@@ -1,0 +1,85 @@
+{
+  "version": "1.0.0",
+  "kpis": [
+    {
+      "code": "net_revenue",
+      "name_ko": "순매출",
+      "name_en": "Net Revenue",
+      "domain": "dental",
+      "unit": "KRW",
+      "formula_sql": "SUM(total_amount - refund_amount)"
+    },
+    {
+      "code": "non_covered_ratio",
+      "name_ko": "비급여 비중",
+      "name_en": "Non-Covered Share",
+      "domain": "dental",
+      "unit": "%",
+      "formula_sql": "SUM(non_covered_amount) * 100.0 / NULLIF(SUM(total_amount), 0)"
+    },
+    {
+      "code": "consult_consent_rate",
+      "name_ko": "상담 동의율",
+      "name_en": "Consultation Consent Rate",
+      "domain": "dental",
+      "unit": "%",
+      "formula_sql": "SUM(consented_count) * 100.0 / NULLIF(SUM(consulted_count), 0)"
+    },
+    {
+      "code": "no_show_rate",
+      "name_ko": "예약 노쇼율",
+      "name_en": "Appointment No-Show Rate",
+      "domain": "dental",
+      "unit": "%",
+      "formula_sql": "SUM(no_show_count) * 100.0 / NULLIF(SUM(booked_count), 0)"
+    },
+    {
+      "code": "asp",
+      "name_ko": "환자 객단가",
+      "name_en": "Average Selling Price (ASP)",
+      "domain": "ir",
+      "unit": "USD",
+      "formula_sql": "SUM(amount_reporting_usd) / NULLIF(COUNT(DISTINCT patient_token), 0)"
+    },
+    {
+      "code": "gross_margin",
+      "name_ko": "매출총이익률",
+      "name_en": "Gross Margin",
+      "domain": "mso",
+      "unit": "%",
+      "formula_sql": "SUM(revenue - direct_cost) * 100.0 / NULLIF(SUM(revenue), 0)"
+    },
+    {
+      "code": "cac",
+      "name_ko": "신규환자 획득비용",
+      "name_en": "Customer Acquisition Cost (CAC)",
+      "domain": "ir",
+      "unit": "USD",
+      "formula_sql": "SUM(marketing_spend_usd) / NULLIF(SUM(new_patients), 0)"
+    },
+    {
+      "code": "ltv",
+      "name_ko": "환자 생애가치",
+      "name_en": "Patient Lifetime Value (LTV)",
+      "domain": "ir",
+      "unit": "USD",
+      "formula_sql": "AVG(cohort_12m_gross_profit_usd)"
+    },
+    {
+      "code": "cash_runway_months",
+      "name_ko": "현금 런웨이",
+      "name_en": "Cash Runway",
+      "domain": "mso",
+      "unit": "months",
+      "formula_sql": "MAX(cash_balance) / NULLIF(ABS(LEAST(AVG(monthly_net_burn), -1)), 0)"
+    },
+    {
+      "code": "ar_overdue_30d",
+      "name_ko": "30일+ 연체 MSO 미수금",
+      "name_en": "30d+ Overdue MSO AR",
+      "domain": "mso",
+      "unit": "KRW",
+      "formula_sql": "SUM(ar_overdue_30d)"
+    }
+  ]
+}

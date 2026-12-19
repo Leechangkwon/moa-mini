@@ -1,0 +1,37 @@
+{
+  "version": "1.0.0",
+  "memories": [
+    {
+      "id": "mem-001",
+      "scope": "dental",
+      "memory_kind": "rule",
+      "title": "환불 차감 기준일 통일",
+      "content": "일일/월간 순매출 집계 시 환불(refund_amount)은 접수일이 아니라 수납일(paid_date) 기준으로 차감한다.",
+      "is_active": true
+    },
+    {
+      "id": "mem-002",
+      "scope": "mso",
+      "memory_kind": "preference",
+      "title": "기공료와 재료비 분리 표기",
+      "content": "원가 보고서에서는 기공료(lab_fee)와 재료비(material_cost)를 합산하지 않고 별도 행으로 분리해 추이를 표시한다.",
+      "is_active": true
+    },
+    {
+      "id": "mem-003",
+      "scope": "company",
+      "memory_kind": "exception",
+      "title": "신규 지점 초기 3개월 마케팅 비중 예외",
+      "content": "신규 개원 지점은 오픈 후 3개월 동안 광고비 비중 35% 초과 경보를 경고(warn)로만 기록하고 이상치 장애로 격상하지 않는다.",
+      "is_active": true
+    },
+    {
+      "id": "mem-004",
+      "scope": "ir",
+      "memory_kind": "anti_pattern",
+      "title": "내부거래 미제거 단순합산 IR 노출 금지",
+      "content": "병원 매출과 MSO 수수료 매출을 내부거래 상계 없이 단순 합산한 수치를 투자자 IR 팩의 연결 매출로 표기하지 않는다.",
+      "is_active": true
+    }
+  ]
+}

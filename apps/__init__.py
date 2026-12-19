@@ -1,0 +1,1 @@
+# MOA-Mini applications package

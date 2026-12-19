@@ -1,0 +1,62 @@
+{
+  "generated_at": "2026-12-19T06:43:57.933527+00:00",
+  "overall_passed": true,
+  "gates_passed": 6,
+  "gates_total": 6,
+  "results": [
+    {
+      "gate": "01_lint_types",
+      "passed": true,
+      "checked_py": 62,
+      "checked_js": 3,
+      "notes": [
+        "optional_tool_skipped:ruff"
+      ],
+      "errors": []
+    },
+    {
+      "gate": "02_security_asvs",
+      "passed": true,
+      "py_scanned": 44,
+      "js_scanned": 2,
+      "guidance_rows": 41,
+      "notes": [
+        "optional_tool_skipped:bandit"
+      ],
+      "errors": []
+    },
+    {
+      "gate": "03_phi_leak_gate",
+      "passed": true,
+      "records_tested": 500,
+      "leaked_substrings": 0,
+      "scanner_hits": 0,
+      "errors": []
+    },
+    {
+      "gate": "04_authz_matrix_gate",
+      "passed": true,
+      "cases_checked": 44,
+      "errors": []
+    },
+    {
+      "gate": "05_odcs_ibcs_eval",
+      "passed": true,
+      "contracts_validated": 2,
+      "dq_checks_passed": 62,
+      "adversarial_blocks_verified": 3,
+      "errors": []
+    },
+    {
+      "gate": "06_browser_modern",
+      "passed": true,
+      "files_checked": [
+        "web/assets/app.js",
+        "web/assets/shell.js",
+        "web/assets/tokens.css"
+      ],
+      "anchors_verified": 16,
+      "errors": []
+    }
+  ]
+}

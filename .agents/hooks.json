@@ -1,0 +1,16 @@
+{
+  "safe-gate": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./scripts/safe-gate.js",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
