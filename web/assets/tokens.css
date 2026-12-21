@@ -3429,6 +3429,8 @@ dialog.moa-drawer::backdrop {
 
 .wb-cell--editing {
   position: relative;
+  z-index: 30;
+  overflow: visible;
   background: var(--surface);
   outline: 2px solid var(--accent);
   outline-offset: -2px;
@@ -4169,6 +4171,135 @@ body.mobile-rail-lock {
 .wb-fn-item[aria-selected="true"] {
   background: var(--accent-soft);
   color: var(--accent-text);
+}
+
+button.wb-fx-badge {
+  cursor: pointer;
+  margin: 0;
+  flex-shrink: 0;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+button.wb-fx-badge:hover,
+button.wb-fx-badge:focus-visible {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.wb-cell-fn-pop {
+  position: absolute;
+  left: -1px;
+  top: calc(100% + 4px);
+  z-index: 295;
+  width: 390px;
+  max-width: min(420px, 86vw);
+  max-height: 280px;
+  overflow-y: auto;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-panel);
+  box-shadow: var(--shadow-card);
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  white-space: normal;
+  word-break: keep-all;
+  text-align: left;
+}
+
+.wb-cell-fn-pop[hidden] {
+  display: none;
+}
+
+.wb-cell-fn-pop--up {
+  top: auto;
+  bottom: calc(100% + 4px);
+}
+
+.wb-cell-fn-pop--right {
+  left: auto;
+  right: -1px;
+}
+
+.wb-fn-calltip {
+  padding: 6px 8px;
+  border-radius: var(--r-ctl);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.wb-fn-calltip__sig {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  font-family: var(--tu-font-mono);
+  font-size: 12px;
+  color: var(--fg);
+}
+
+.wb-fn-arg--active {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+.wb-fn-cat-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--surface-2);
+  color: var(--fg-2);
+  flex-shrink: 0;
+}
+
+.wb-fn-tab-hint {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--accent-text);
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+  flex-shrink: 0;
+}
+
+.wb-cell--spill-anchor {
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+.wb-cell--spilled {
+  background: color-mix(in srgb, var(--accent-soft) 35%, var(--surface));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 24%, transparent);
+}
+
+.wb-fx-dialog {
+  width: min(680px, 94vw);
+}
+
+.wb-fx-cats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.wb-fx-list {
+  max-height: 52dvh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-right: 2px;
 }
 
 .wb-editor-root .wb-find-bar {

@@ -6,9 +6,10 @@
 import {
   EXCEL_FUNCTION_CATALOG,
   formatExcelNumberJs,
+  inspectFormulaIntellisense,
   normalizeFormulaExpression,
   recalculateWorkbook,
-} from "./excel_formula.js?v=5";
+} from "./excel_formula.js?v=7";
 import { isImeComposing, openNativeDialog } from "./shell.js";
 
 function colLetter(colIdx) {
@@ -242,6 +243,12 @@ function initSingleWorkbookEditor(root) {
     isDraggingFormulaRef: false,
     refInsertSpan: null, // { start, end, anchorR, anchorC, endR, endC, sheetIdx, absMode }
     suppressNextBlurCommit: false,
+    fnSuggestItems: [],
+    fnSuggestIdx: 0,
+    fnSuggestNavigated: false,
+    fnReplaceStart: 0,
+    fnReplaceEnd: 0,
+    cellFnPopEl: null,
     dirty: false,
     undoStack: [],
     redoStack: [],
@@ -345,6 +352,7 @@ function initSingleWorkbookEditor(root) {
       autoFitSheetColumns(sh, false);
     }
   }
+  recalculateWorkbook(state.sheets);
 
   const getActiveFormulaInput = () => {
     if (state.cellInputEl && document.activeElement === state.cellInputEl) {
@@ -581,8 +589,11 @@ function initSingleWorkbookEditor(root) {
       pushUndoSnapshot();
     }
     const existingFmt = sh.num_fmts ? sh.num_fmts[ckey] : "";
+    if (sh.spill_cells) delete sh.spill_cells[ckey];
     const parsedVal = parseUserCellInput(newRawText, existingFmt);
     if (parsedVal.isFormula) {
+      delete sh.raw_nums[ckey];
+      sh.rows[r][c] = "";
       sh.formulas[ckey] = parsedVal.formula;
     } else {
       delete sh.formulas[ckey];
@@ -674,6 +685,14 @@ function initSingleWorkbookEditor(root) {
         const txt = `수식 결과: ${dispVal || "0"} · 시트 ${state.activeSheetIdx + 1}/${state.sheets.length}`;
         fxStatusEl.textContent = txt;
         fxStatusEl.title = `${fStr} = ${dispVal || "0"} (클릭하여 복사)`;
+      } else if (sh.spill_cells && sh.spill_cells[ckey]) {
+        const anchorKey = sh.spill_cells[ckey];
+        const [ar, ac] = anchorKey.split(",").map(Number);
+        const anchorCoord = colLetter(ac) + String(ar + 1);
+        const anchorFx = (sh.formulas && sh.formulas[anchorKey]) || "";
+        const txt = `동적 배열 결과 ← ${anchorCoord} (${anchorFx})`;
+        fxStatusEl.textContent = txt;
+        fxStatusEl.title = txt;
       } else {
         const fCnt = sh.formulas ? Object.keys(sh.formulas).length : 0;
         const txt =
@@ -799,6 +818,38 @@ function initSingleWorkbookEditor(root) {
 
   const handleFormulaInputKeydown = (ev, inp) => {
     if (isImeComposing(ev)) return false;
+    if (state.fnSuggestItems.length > 0) {
+      const len = state.fnSuggestItems.length;
+      if (ev.key === "ArrowDown") {
+        ev.preventDefault();
+        state.fnSuggestIdx = (state.fnSuggestIdx + 1) % len;
+        state.fnSuggestNavigated = true;
+        refreshActiveSuggestRow();
+        return true;
+      }
+      if (ev.key === "ArrowUp") {
+        ev.preventDefault();
+        state.fnSuggestIdx = (state.fnSuggestIdx - 1 + len) % len;
+        state.fnSuggestNavigated = true;
+        refreshActiveSuggestRow();
+        return true;
+      }
+      if (ev.key === "Tab" && !ev.shiftKey) {
+        ev.preventDefault();
+        acceptFnSuggestion(inp, state.fnSuggestItems[state.fnSuggestIdx]);
+        return true;
+      }
+      if (ev.key === "Enter" && state.fnSuggestNavigated) {
+        ev.preventDefault();
+        acceptFnSuggestion(inp, state.fnSuggestItems[state.fnSuggestIdx]);
+        return true;
+      }
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        hideFnSuggest();
+        return true;
+      }
+    }
     // F4 cycles relative/absolute reference ($D$4 -> D$4 -> $D4 -> D4) on active ref span
     if (ev.key === "F4" && state.refInsertSpan) {
       ev.preventDefault();
@@ -880,6 +931,7 @@ function initSingleWorkbookEditor(root) {
       state.formulaSession = null;
       state.refInsertSpan = null;
       state.isDraggingFormulaRef = false;
+      hideFnSuggest();
       clearFormulaRefHighlights();
       tdEl.classList.remove("wb-cell--editing");
 
@@ -918,6 +970,14 @@ function initSingleWorkbookEditor(root) {
       if (formulaInput) {
         formulaInput.value = inp.value;
       }
+      updateFnSuggest(inp);
+    });
+
+    inp.addEventListener("click", () => updateFnSuggest(inp));
+    inp.addEventListener("keyup", (ev) => {
+      if (ev.key === "ArrowLeft" || ev.key === "ArrowRight" || ev.key === "Home" || ev.key === "End") {
+        updateFnSuggest(inp);
+      }
     });
 
     inp.addEventListener("keydown", (ev) => {
@@ -925,6 +985,7 @@ function initSingleWorkbookEditor(root) {
       if (isImeComposing(ev)) return;
       if (ev.key === "Enter") {
         ev.preventDefault();
+        ev.stopPropagation();
         const originSh = state.sheets[state.formulaSession ? state.formulaSession.originSheetIdx : state.activeSheetIdx];
         if (rIdx + 1 < originSh.rows.length) {
           state.selR = rIdx + 1;
@@ -935,6 +996,7 @@ function initSingleWorkbookEditor(root) {
         gridHost.focus({ preventScroll: true });
       } else if (ev.key === "Tab") {
         ev.preventDefault();
+        ev.stopPropagation();
         const originSh = state.sheets[state.formulaSession ? state.formulaSession.originSheetIdx : state.activeSheetIdx];
         const maxC = originSh.rows[0] ? originSh.rows[0].length : 1;
         if (ev.shiftKey) {
@@ -948,6 +1010,7 @@ function initSingleWorkbookEditor(root) {
         gridHost.focus({ preventScroll: true });
       } else if (ev.key === "Escape") {
         ev.preventDefault();
+        ev.stopPropagation();
         commit(false);
         gridHost.focus({ preventScroll: true });
       }
@@ -969,6 +1032,9 @@ function initSingleWorkbookEditor(root) {
     inp.focus({ preventScroll: true });
     if (initialOverride === null) {
       inp.select();
+    }
+    if (String(inp.value || "").trimStart().startsWith("=")) {
+      updateFnSuggest(inp);
     }
   };
 
@@ -1391,7 +1457,15 @@ function initSingleWorkbookEditor(root) {
         }
         if (sh.formulas && sh.formulas[ckey]) {
           clsList.push("wb-cell--formula");
+          if (sh.spill_ranges && sh.spill_ranges[ckey]) {
+            clsList.push("wb-cell--spill-anchor");
+          }
           td.title = "수식: " + sh.formulas[ckey];
+        } else if (sh.spill_cells && sh.spill_cells[ckey]) {
+          clsList.push("wb-cell--spilled");
+          const anchorKey = sh.spill_cells[ckey];
+          const [ar, ac] = anchorKey.split(",").map(Number);
+          td.title = `동적 배열 결과 ← ${colLetter(ac)}${ar + 1}`;
         }
         td.className = clsList.join(" ");
         td.setAttribute("data-r", String(r));
@@ -1593,35 +1667,145 @@ function initSingleWorkbookEditor(root) {
     state.isDraggingFormulaRef = false;
   });
 
+  const getActiveSuggestHost = (inp) => {
+    if (state.cellInputEl && inp === state.cellInputEl && state.editingCell) {
+      if (!state.cellFnPopEl) {
+        const pop = document.createElement("div");
+        pop.className = "wb-cell-fn-pop";
+        pop.setAttribute("role", "listbox");
+        pop.setAttribute("aria-label", "엑셀 함수 자동완성");
+        state.cellFnPopEl = pop;
+      }
+      if (state.cellFnPopEl.parentElement !== state.editingCell) {
+        state.editingCell.appendChild(state.cellFnPopEl);
+      }
+      const tdRect = state.editingCell.getBoundingClientRect();
+      const vpRect = gridHost.getBoundingClientRect();
+      state.cellFnPopEl.classList.toggle("wb-cell-fn-pop--up", tdRect.bottom > vpRect.bottom - 240);
+      state.cellFnPopEl.classList.toggle("wb-cell-fn-pop--right", tdRect.left > vpRect.right - 390);
+      if (fnSuggestEl) {
+        fnSuggestEl.hidden = true;
+        clearChildren(fnSuggestEl);
+      }
+      return state.cellFnPopEl;
+    }
+    if (state.cellFnPopEl && state.cellFnPopEl.parentElement) {
+      state.cellFnPopEl.remove();
+    }
+    return fnSuggestEl;
+  };
+
   const hideFnSuggest = () => {
+    state.fnSuggestItems = [];
+    state.fnSuggestIdx = 0;
+    state.fnSuggestNavigated = false;
     if (fnSuggestEl) {
       fnSuggestEl.hidden = true;
       clearChildren(fnSuggestEl);
     }
+    if (state.cellFnPopEl) {
+      state.cellFnPopEl.hidden = true;
+      clearChildren(state.cellFnPopEl);
+      if (state.cellFnPopEl.parentElement) {
+        state.cellFnPopEl.remove();
+      }
+    }
+  };
+
+  const refreshActiveSuggestRow = () => {
+    const activeHost =
+      state.cellFnPopEl && !state.cellFnPopEl.hidden
+        ? state.cellFnPopEl
+        : fnSuggestEl && !fnSuggestEl.hidden
+          ? fnSuggestEl
+          : null;
+    if (!activeHost) return;
+    const btns = Array.from(activeHost.querySelectorAll(".wb-fn-item"));
+    btns.forEach((btn, idx) => {
+      const sel = idx === state.fnSuggestIdx;
+      btn.setAttribute("aria-selected", sel ? "true" : "false");
+      const hintEl = btn.querySelector(".wb-fn-tab-hint");
+      if (hintEl) hintEl.hidden = !sel;
+      if (sel && typeof btn.scrollIntoView === "function") {
+        btn.scrollIntoView({ block: "nearest" });
+      }
+    });
+  };
+
+  const acceptFnSuggestion = (inp, fnItem) => {
+    if (!inp || !fnItem) return;
+    const raw = String(inp.value || "");
+    const insertTxt = fnItem.name + "(";
+    const head = raw.slice(0, state.fnReplaceStart);
+    const tail = raw.slice(state.fnReplaceEnd);
+    const nextVal = head + insertTxt + tail;
+    const nextPos = head.length + insertTxt.length;
+    inp.value = nextVal;
+    inp.focus({ preventScroll: true });
+    inp.setSelectionRange(nextPos, nextPos);
+    if (state.cellInputEl && inp !== state.cellInputEl) state.cellInputEl.value = nextVal;
+    if (formulaInput && inp !== formulaInput) formulaInput.value = nextVal;
+    state.fnSuggestNavigated = false;
+    updateFnSuggest(inp);
+  };
+
+  const buildCalltipEl = (callInfo) => {
+    const tip = document.createElement("div");
+    tip.className = "wb-fn-calltip";
+    const sig = document.createElement("div");
+    sig.className = "wb-fn-calltip__sig";
+
+    const nameStrong = document.createElement("strong");
+    nameStrong.textContent = callInfo.name + "(";
+    sig.appendChild(nameStrong);
+
+    const argList = Array.isArray(callInfo.item?.args) ? callInfo.item.args : [];
+    argList.forEach((argTxt, idx) => {
+      if (idx > 0) {
+        sig.appendChild(document.createTextNode(", "));
+      }
+      const span = document.createElement("span");
+      const isAct = idx === callInfo.argIndex || (idx === argList.length - 1 && argTxt === "..." && callInfo.argIndex >= idx);
+      if (isAct) span.className = "wb-fn-arg--active";
+      span.textContent = argTxt;
+      sig.appendChild(span);
+    });
+    sig.appendChild(document.createTextNode(")"));
+    tip.appendChild(sig);
+
+    if (callInfo.item?.desc) {
+      const descEl = document.createElement("div");
+      descEl.className = "status-meta";
+      descEl.textContent = callInfo.item.desc;
+      tip.appendChild(descEl);
+    }
+    return tip;
   };
 
   const updateFnSuggest = (inp) => {
-    if (!fnSuggestEl || !inp) return;
+    if (!inp) return;
     const raw = String(inp.value || "");
     const caret = typeof inp.selectionStart === "number" ? inp.selectionStart : raw.length;
-    if (!raw.trimStart().startsWith("=")) {
+    const info = inspectFormulaIntellisense(raw, caret);
+    if (!info || (info.suggestions.length === 0 && !info.enclosingCall)) {
       hideFnSuggest();
       return;
     }
-    const before = raw.slice(0, caret);
-    const m = /([A-Za-z_][A-Za-z0-9_]*)$/.exec(before);
-    if (!m) {
-      hideFnSuggest();
-      return;
+    const host = getActiveSuggestHost(inp);
+    if (!host) return;
+    clearChildren(host);
+
+    if (info.enclosingCall) {
+      host.appendChild(buildCalltipEl(info.enclosingCall));
     }
-    const prefix = m[1].toUpperCase();
-    const hits = EXCEL_FUNCTION_CATALOG.filter((f) => f.name.startsWith(prefix)).slice(0, 8);
-    if (hits.length === 0) {
-      hideFnSuggest();
-      return;
-    }
-    clearChildren(fnSuggestEl);
-    hits.forEach((fnItem, idx) => {
+
+    state.fnSuggestItems = info.suggestions;
+    state.fnSuggestIdx = 0;
+    state.fnSuggestNavigated = false;
+    state.fnReplaceStart = info.replaceStart;
+    state.fnReplaceEnd = info.replaceEnd;
+
+    info.suggestions.forEach((fnItem, idx) => {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "wb-fn-item";
@@ -1633,27 +1817,29 @@ function initSingleWorkbookEditor(root) {
       left.appendChild(strong);
 
       const right = document.createElement("span");
-      right.className = "status-meta";
-      right.textContent = fnItem.desc;
+      right.className = "row";
+
+      const catBadge = document.createElement("span");
+      catBadge.className = "wb-fn-cat-badge";
+      catBadge.textContent = fnItem.category;
+      right.appendChild(catBadge);
+
+      const tabHint = document.createElement("span");
+      tabHint.className = "wb-fn-tab-hint";
+      tabHint.textContent = "Tab ↹";
+      tabHint.hidden = idx !== 0;
+      right.appendChild(tabHint);
 
       btn.appendChild(left);
       btn.appendChild(right);
+      btn.title = `${fnItem.desc} · 예: ${fnItem.example}`;
       btn.addEventListener("mousedown", (ev) => {
         ev.preventDefault();
-        const insertTxt = fnItem.name + "(";
-        const head = raw.slice(0, caret - m[1].length);
-        const tail = raw.slice(caret);
-        inp.value = head + insertTxt + tail;
-        const nextPos = head.length + insertTxt.length;
-        inp.focus({ preventScroll: true });
-        inp.setSelectionRange(nextPos, nextPos);
-        if (state.cellInputEl && inp !== state.cellInputEl) state.cellInputEl.value = inp.value;
-        if (formulaInput && inp !== formulaInput) formulaInput.value = inp.value;
-        hideFnSuggest();
+        acceptFnSuggestion(inp, fnItem);
       });
-      fnSuggestEl.appendChild(btn);
+      host.appendChild(btn);
     });
-    fnSuggestEl.hidden = false;
+    host.hidden = false;
   };
 
   if (formulaInput && canEdit) {
@@ -1672,6 +1858,13 @@ function initSingleWorkbookEditor(root) {
         state.cellInputEl.value = formulaInput.value;
       }
       updateFnSuggest(formulaInput);
+    });
+
+    formulaInput.addEventListener("click", () => updateFnSuggest(formulaInput));
+    formulaInput.addEventListener("keyup", (ev) => {
+      if (ev.key === "ArrowLeft" || ev.key === "ArrowRight" || ev.key === "Home" || ev.key === "End") {
+        updateFnSuggest(formulaInput);
+      }
     });
 
     formulaInput.addEventListener("blur", () => {
@@ -1895,6 +2088,111 @@ function initSingleWorkbookEditor(root) {
         return;
       }
       if (!canEdit) return;
+      if (action === "open-fx-helper") {
+        const fxDlg = root.querySelector('[data-wb-fx-dialog="true"]');
+        const fxSearch = root.querySelector('[data-wb-fx-search="true"]');
+        const fxCats = root.querySelector('[data-wb-fx-cats="true"]');
+        const fxList = root.querySelector('[data-wb-fx-list="true"]');
+        if (!(fxDlg instanceof HTMLDialogElement) || !fxCats || !fxList) return;
+
+        let activeCat = "전체";
+        const categories = ["전체", ...new Set(EXCEL_FUNCTION_CATALOG.map((f) => f.category))];
+
+        const insertFxFromHelper = (fnItem) => {
+          fxDlg.close();
+          const td = gridHost.querySelector(`td.wb-cell[data-r="${state.selR}"][data-c="${state.selC}"]`);
+          const curVal = getEditableCellString(currentSheet(), state.selR, state.selC);
+          const nextFormula =
+            curVal.trimStart().startsWith("=") && FORMULA_POINT_TRIGGER_CHARS.includes(curVal.trimEnd().slice(-1))
+              ? curVal + fnItem.name + "("
+              : "=" + fnItem.name + "(";
+          if (td) {
+            startInlineEdit(td, state.selR, state.selC, nextFormula);
+            if (state.cellInputEl) {
+              state.cellInputEl.setSelectionRange(nextFormula.length, nextFormula.length);
+              updateFnSuggest(state.cellInputEl);
+            }
+          } else if (formulaInput) {
+            formulaInput.value = nextFormula;
+            formulaInput.focus({ preventScroll: true });
+            formulaInput.setSelectionRange(nextFormula.length, nextFormula.length);
+            updateFnSuggest(formulaInput);
+          }
+        };
+
+        const renderFxList = () => {
+          const q = (fxSearch instanceof HTMLInputElement ? fxSearch.value : "").trim().toLowerCase();
+          clearChildren(fxList);
+          const items = EXCEL_FUNCTION_CATALOG.filter((f) => {
+            if (activeCat !== "전체" && f.category !== activeCat) return false;
+            if (!q) return true;
+            return (
+              f.name.toLowerCase().includes(q) ||
+              f.desc.toLowerCase().includes(q) ||
+              f.category.toLowerCase().includes(q)
+            );
+          }).sort((a, b) => a.rank - b.rank);
+
+          if (items.length === 0) {
+            const empty = document.createElement("div");
+            empty.className = "status-meta";
+            empty.textContent = "일치하는 함수가 없습니다.";
+            fxList.appendChild(empty);
+            return;
+          }
+          for (const fnItem of items) {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "wb-fn-item";
+            const left = document.createElement("span");
+            const strong = document.createElement("strong");
+            strong.textContent = fnItem.syntax;
+            const desc = document.createElement("div");
+            desc.className = "status-meta";
+            desc.textContent = `${fnItem.desc} · 예: ${fnItem.example}`;
+            left.appendChild(strong);
+            left.appendChild(desc);
+
+            const catBadge = document.createElement("span");
+            catBadge.className = "wb-fn-cat-badge";
+            catBadge.textContent = fnItem.category;
+            btn.appendChild(left);
+            btn.appendChild(catBadge);
+            btn.addEventListener("click", () => insertFxFromHelper(fnItem));
+            fxList.appendChild(btn);
+          }
+        };
+
+        const renderCats = () => {
+          clearChildren(fxCats);
+          for (const cat of categories) {
+            const cBtn = document.createElement("button");
+            cBtn.type = "button";
+            cBtn.className = "btn tab-btn btn--compact";
+            cBtn.setAttribute("aria-pressed", cat === activeCat ? "true" : "false");
+            cBtn.textContent = cat;
+            cBtn.addEventListener("click", () => {
+              activeCat = cat;
+              renderCats();
+              renderFxList();
+            });
+            fxCats.appendChild(cBtn);
+          }
+        };
+
+        if (fxSearch instanceof HTMLInputElement) {
+          fxSearch.value = "";
+          fxSearch.oninput = (iev) => {
+            if (isImeComposing(iev)) return;
+            renderFxList();
+          };
+        }
+        renderCats();
+        renderFxList();
+        openNativeDialog(fxDlg, actBtn);
+        if (fxSearch instanceof HTMLInputElement) fxSearch.focus();
+        return;
+      }
       if (action === "undo") {
         performUndo();
         return;
@@ -2304,6 +2602,8 @@ function initSingleWorkbookEditor(root) {
         const ckey = `${rr},${cc}`;
         const parsedVal = parseUserCellInput(splitLines[dr][dc], sh.num_fmts[ckey] || "");
         if (parsedVal.isFormula) {
+          delete sh.raw_nums[ckey];
+          sh.rows[rr][cc] = "";
           sh.formulas[ckey] = parsedVal.formula;
         } else {
           delete sh.formulas[ckey];

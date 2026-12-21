@@ -10,6 +10,18 @@ test:
 
 verify: harness test
 
+e2e:
+    pytest tests/test_e2e_browser_playwright.py -v
+
+audit-vault:
+    python -m apps.ops.auto_qa --vault-only
+
+qa:
+    python -m apps.ops.auto_qa --full
+
+install-hooks:
+    python -m apps.ops.auto_qa --install-git-hook
+
 dev:
     python -m apps.web.server
 

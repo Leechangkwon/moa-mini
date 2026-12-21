@@ -855,6 +855,30 @@ def sanitize_and_validate_node_content(node_kind: str, raw_content: dict[str, An
             if fc > 0:
                 sh_out["freeze_cols"] = fc
 
+            if isinstance(sh.get("spill_cells"), dict):
+                clean_sc: dict[str, str] = {}
+                for k, v in list(sh["spill_cells"].items())[:10000]:
+                    if isinstance(k, str) and isinstance(v, str) and re.fullmatch(r"\d+,\d+", k) and re.fullmatch(r"\d+,\d+", v):
+                        kr, kc = map(int, k.split(","))
+                        vr, vc = map(int, v.split(","))
+                        if 0 <= kr < max_r and 0 <= kc < max_c and 0 <= vr < max_r and 0 <= vc < max_c:
+                            clean_sc[k] = v
+                if clean_sc:
+                    sh_out["spill_cells"] = clean_sc
+
+            if isinstance(sh.get("spill_ranges"), dict):
+                clean_sr: dict[str, list[int]] = {}
+                for k, dim in list(sh["spill_ranges"].items())[:2000]:
+                    if isinstance(k, str) and re.fullmatch(r"\d+,\d+", k) and isinstance(dim, list) and len(dim) == 2:
+                        try:
+                            sh_h = max(1, min(int(dim[0]), 2000))
+                            sh_w = max(1, min(int(dim[1]), 100))
+                        except (TypeError, ValueError):
+                            continue
+                        clean_sr[k] = [sh_h, sh_w]
+                if clean_sr:
+                    sh_out["spill_ranges"] = clean_sr
+
             clean_sheets.append(sh_out)
         if not clean_sheets:
             raise ValueError("empty_workbook_sheets")

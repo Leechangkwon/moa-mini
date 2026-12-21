@@ -337,16 +337,22 @@ def render_workbook_editor_component(
     )
 
     formula_readonly = "" if can_edit else " readonly"
+    fx_badge_html = (
+        '<button type="button" class="wb-fx-badge" data-wb-action="open-fx-helper" '
+        'title="엑셀 함수 검색 및 삽입 (FILTER · XLOOKUP · SUMIFS 등 115+ 함수)" aria-label="엑셀 함수 도우미 열기">fx</button>'
+        if can_edit
+        else '<span class="wb-fx-badge" aria-hidden="true">fx</span>'
+    )
     command_strip_html = (
         '<div class="wb-command-strip no-print">'
         f"{edit_controls_html}"
         '<div class="wb-formula-bar">'
         '<span class="wb-cell-coord" data-wb-coord="true">A1</span>'
-        '<span class="wb-fx-badge" aria-hidden="true">fx</span>'
+        f"{fx_badge_html}"
         '<div class="wb-formula-wrap">'
         '<label for="wb-formula-input" class="sr-only">선택 셀 값 또는 엑셀 수식 편집</label>'
         f'<input id="wb-formula-input" class="wb-formula-input" type="text" data-wb-formula="true"{formula_readonly} '
-        'placeholder="셀 값 또는 엑셀 수식(예: =SUM(B2:B10), =IFS(...), =XLOOKUP(...)) 입력">'
+        'placeholder="셀 값 또는 수식 입력 (예: =su 입력 후 Tab 자동완성, =FILTER(A2:D20, C2:C20=&quot;완료&quot;))">'
         '<div class="wb-fn-suggest" data-wb-fn-suggest="true" hidden></div>'
         "</div>"
         "</div>"
@@ -364,6 +370,23 @@ def render_workbook_editor_component(
         '<button type="button" class="btn" data-dialog-close="true">취소</button>'
         "</div></form></dialog>"
         if (can_edit and allow_multi_sheet)
+        else ""
+    )
+    fx_dialog_html = (
+        '<dialog class="moa-dialog wb-fx-dialog no-print" data-wb-fx-dialog="true" aria-labelledby="wb-fx-dlg-title">'
+        '<div class="stack">'
+        '<div class="row">'
+        '<div><div class="eyebrow">EXCEL FORMULA INTELLISENSE · 115+ FUNCTIONS</div>'
+        '<h3 id="wb-fx-dlg-title" class="card__title">엑셀 함수 검색 · 삽입 도우미</h3></div>'
+        '<button type="button" class="btn btn--quiet" data-dialog-close="true">닫기</button>'
+        "</div>"
+        '<div class="field"><label for="wb-fx-search" class="sr-only">함수 검색</label>'
+        '<input id="wb-fx-search" type="search" data-wb-fx-search="true" '
+        'placeholder="함수명 또는 기능 검색 (예: FILTER, 조건 합계, 중복 제거, IRR, XLOOKUP...)"></div>'
+        '<div class="wb-fx-cats" data-wb-fx-cats="true" role="tablist" aria-label="함수 분류"></div>'
+        '<div class="wb-fx-list" data-wb-fx-list="true"></div>'
+        "</div></dialog>"
+        if can_edit
         else ""
     )
     return (
@@ -389,6 +412,7 @@ def render_workbook_editor_component(
         f'<button type="button" class="wb-fx-result wb-status-dock" data-wb-fx-status="true" title="클릭하여 범위·집계 요약 복사">{_esc(init_status_txt)}</button>'
         "</div>"
         f"{sheet_dialog_html}"
+        f"{fx_dialog_html}"
         "</div>"
     )
 

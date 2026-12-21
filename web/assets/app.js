@@ -761,7 +761,7 @@ function initLazyVaultEditors() {
   if (!document.querySelector('[data-wb-editor="true"], [data-ppt-editor="true"]')) {
     return;
   }
-  import("./workbook_editor.js?v=8")
+  import("./workbook_editor.js?v=10")
     .then((mod) => {
       if (mod && typeof mod.initVaultEditors === "function") {
         mod.initVaultEditors();

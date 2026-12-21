@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-21T00:25:33.256748+00:00",
+  "generated_at": "2026-12-21T01:55:51.758564+00:00",
   "overall_passed": true,
   "gates_passed": 6,
   "gates_total": 6,
@@ -7,7 +7,7 @@
     {
       "gate": "01_lint_types",
       "passed": true,
-      "checked_py": 75,
+      "checked_py": 79,
       "checked_js": 6,
       "notes": [
         "ruff:passed"
@@ -17,7 +17,7 @@
     {
       "gate": "02_security_asvs",
       "passed": true,
-      "py_scanned": 50,
+      "py_scanned": 51,
       "js_scanned": 5,
       "guidance_rows": 41,
       "notes": [
