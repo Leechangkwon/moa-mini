@@ -821,6 +821,7 @@ def render_drive_browser_page(
         "</div>"
         '<div class="rail-btn-row">'
         '<button type="submit" class="btn btn--compact">검색</button>'
+        f'<button type="button" class="btn btn--compact" data-action="open-smart-from-search" data-source-input="drv-q" data-folder-id="{_esc(cur_fid)}">✦ 표로 추출</button>'
         f'<button type="button" class="btn btn--compact{" btn--filter-on" if adv_count > 0 else ""}" '
         'data-action="toggle-adv-filter" aria-expanded="false">'
         f'상세 필터{f" ({adv_count})" if adv_count > 0 else ""}</button>'
@@ -1269,6 +1270,8 @@ def render_drive_file_editor_page(
     departments: list[dict[str, Any]],
     sibling_nodes: list[dict[str, Any]] | None = None,
     is_pinned: bool = False,
+    pdf_pages: list[dict[str, Any]] | None = None,
+    initial_pdf_page: int = 1,
     banner_message: str | None = None,
     banner_kind: str = "ok",
 ) -> str:
@@ -1414,9 +1417,72 @@ def render_drive_file_editor_page(
             + "</div>"
         )
     elif kind == "pdf":
+        pages_list = pdf_pages or []
+        page_total = len(pages_list) or int(content.get("pages") or 1)
+        init_p = max(1, min(int(initial_pdf_page or 1), max(1, page_total)))
+        page_hash = f"#page={init_p}" if init_p > 1 else ""
+        page_opts = ['<option value="all">전체 (' + str(len(pages_list)) + "쪽)</option>"]
+        page_cards: list[str] = []
+        for p in pages_list:
+            p_no = int(p.get("page_no") or 1)
+            sel_attr = " selected" if (init_p > 1 and p_no == init_p) else ""
+            page_opts.append(f'<option value="{p_no}"{sel_attr}>{p_no} / {len(pages_list)}쪽</option>')
+            page_cards.append(
+                f'<article class="pdf-page-card" data-pdf-page-card="{p_no}" id="pdf-page-{p_no}">'
+                '<header class="pdf-page-card__head">'
+                f'<span class="badge">Page {p_no} / {len(pages_list)}</span>'
+                f'<span class="dir-sub-meta">{_esc(node["name"])}</span>'
+                "</header>"
+                f'<pre class="pdf-page-card__body">{_esc(p.get("text") or "")}</pre>'
+                "</article>"
+            )
+        if page_cards:
+            reader_stage_html = "".join(page_cards)
+        else:
+            reader_stage_html = (
+                '<div class="card stack-tight">'
+                '<div class="eyebrow">SCANNED OR IMAGE-ONLY PDF</div>'
+                '<p class="slide-lead">이 PDF는 스캔 이미지 기반이거나 추출 가능한 텍스트 레이어가 없습니다. 아래 버튼으로 원본 PDF를 새 탭에서 열거나 다운로드해 주세요.</p>'
+                '<div class="row">'
+                f'<a class="btn btn--primary" href="/market/drive/{_esc(nid)}/raw" target="_blank" rel="noopener">원본 PDF 새 탭에서 열기 ↗</a>'
+                f'<a class="btn" href="/market/drive/{_esc(nid)}/raw?download=1">원본 PDF 다운로드</a>'
+                "</div></div>"
+            )
+        page_stepper_html = (
+            '<div class="pdf-page-stepper" data-pdf-page-nav="true" hidden>'
+            '<button type="button" class="btn btn--quiet btn--compact pdf-step-btn" data-pdf-nav="prev" aria-label="이전 쪽">◀</button>'
+            '<select class="pdf-page-select" data-pdf-page-select="true" aria-label="쪽 이동">'
+            + "".join(page_opts)
+            + "</select>"
+            '<button type="button" class="btn btn--quiet btn--compact pdf-step-btn" data-pdf-nav="next" aria-label="다음 쪽">▶</button>'
+            "</div>"
+            if page_cards
+            else ""
+        )
+        reader_controls_html = (
+            '<div class="pdf-reader-controls" data-pdf-reader-controls="true" hidden>'
+            '<input type="search" class="pdf-search-input" data-pdf-search="true" placeholder="본문 내 단어·계정과목 찾기..." aria-label="PDF 본문 검색">'
+            f'<span class="chip pdf-match-chip" data-pdf-match-badge="true">{len(pages_list)}쪽</span>'
+            "</div>"
+            if page_cards
+            else ""
+        )
         editor_main_html = (
-            '<div class="stack-tight">'
-            f'<iframe class="pdf-viewer-frame" src="/market/drive/{_esc(nid)}/raw" title="{_esc(node["name"])} PDF 인앱 뷰어"></iframe>'
+            f'<div class="pdf-viewer-workspace stack-tight" data-pdf-viewer-root="true" data-pdf-initial-page="{init_p}">'
+            '<div class="pdf-reader-toolbar no-print">'
+            '<div class="pdf-toolbar-top">'
+            '<div class="pdf-mode-switch" role="tablist" aria-label="PDF 열람 방식 전환">'
+            f'<button type="button" class="btn btn--compact tab-btn pdf-mode-tab" role="tab" data-pdf-mode-btn="reader" aria-selected="false" aria-pressed="false">텍스트 ({len(pages_list)}쪽)</button>'
+            '<button type="button" class="btn btn--compact tab-btn pdf-mode-tab" role="tab" data-pdf-mode-btn="frame" aria-selected="true" aria-pressed="true">PDF 뷰어</button>'
+            "</div>"
+            f"{page_stepper_html}"
+            "</div>"
+            f"{reader_controls_html}"
+            "</div>"
+            f'<section class="pdf-reader-stage stack-tight" data-pdf-panel="reader" hidden>{reader_stage_html}</section>'
+            '<section class="stack-tight" data-pdf-panel="frame">'
+            f'<iframe class="pdf-viewer-frame" data-pdf-iframe="true" src="/market/drive/{_esc(nid)}/raw{page_hash}" title="{_esc(node["name"])} PDF 인앱 뷰어"></iframe>'
+            "</section>"
             "</div>"
         )
     elif kind == "image":
@@ -1606,22 +1672,37 @@ def render_drive_file_editor_page(
         f'<input id="wb-file-name" class="wb-inline-title-input" name="name" form="drive-primary-save-form" '
         f'type="text" value="{_esc(node["name"])}" aria-label="파일 이름">'
         if (kind == "workbook" and can_edit)
-        else f'<h1 class="wb-topbar-title">{_esc(node["name"])}</h1>'
+        else f'<h1 class="wb-topbar-title" title="{_esc(node["name"])}">{_esc(node["name"])}</h1>'
     )
     save_controls_html = (
-        '<label class="status-meta wb-autosave-label" title="수정 후 3초 뒤 자동 저장">'
+        '<label class="status-meta wb-autosave-label wb-desktop-only" title="수정 후 3초 뒤 자동 저장">'
         '<input type="checkbox" data-wb-autosave="true"> 자동저장</label>'
-        '<button type="submit" form="drive-primary-save-form" class="btn btn--primary btn--compact" data-wb-save-btn="true">저장 (Ctrl+S)</button>'
+        '<button type="submit" form="drive-primary-save-form" class="btn btn--primary btn--compact" data-wb-save-btn="true">저장<span class="wb-desktop-only"> (Ctrl+S)</span></button>'
         if (kind == "workbook" and can_edit)
         else ""
     )
     util_toggle_btn = (
-        '<button type="button" class="btn btn--compact" data-action="toggle-data-util" aria-pressed="false">📊 데이터 활용</button>'
+        '<button type="button" class="btn btn--compact wb-desktop-only" data-action="toggle-data-util" aria-pressed="false">📊 데이터 활용</button>'
+        f'<button type="button" class="btn btn--compact wb-desktop-only" data-action="open-smart-workbook" '
+        f'data-node-id="{_esc(nid)}" data-parent-id="{_esc(str(node.get("parent_id") or ""))}" '
+        f'data-can-edit="{"1" if (can_edit and not int(node.get("is_locked") or 0)) else "0"}">✦ 표 정제·병합</button>'
+        if kind == "workbook"
+        else (
+            f'<a class="btn btn--primary btn--compact" href="/market/drive/{_esc(nid)}/raw" target="_blank" rel="noopener">원본<span class="wb-desktop-only"> PDF</span> ↗</a>'
+            if kind == "pdf"
+            else ""
+        )
+    )
+    presence_topbar_html = (
+        '<div class="wb-collab-presence wb-desktop-only" data-wb-collab-presence="true" aria-live="polite"></div>'
         if kind == "workbook"
         else ""
     )
-    presence_topbar_html = (
-        '<div class="wb-collab-presence" data-wb-collab-presence="true" aria-live="polite"></div>'
+    wb_menu_util_items = (
+        '<button type="button" class="nav-popover-item" data-action="toggle-data-util" aria-pressed="false" role="menuitem">📊 데이터 활용 패널</button>'
+        f'<button type="button" class="nav-popover-item" data-action="open-smart-workbook" '
+        f'data-node-id="{_esc(nid)}" data-parent-id="{_esc(str(node.get("parent_id") or ""))}" '
+        f'data-can-edit="{"1" if (can_edit and not int(node.get("is_locked") or 0)) else "0"}" role="menuitem">✦ 스마트 표 정제 · 병합</button>'
         if kind == "workbook"
         else ""
     )
@@ -1653,27 +1734,33 @@ def render_drive_file_editor_page(
         f"{compact_save_form}"
         '<div class="wb-app-topbar no-print">'
         '<div class="wb-app-topbar__left">'
-        '<button type="button" class="btn btn--quiet btn--compact" data-action="toggle-editor-files" aria-pressed="false" title="같은 폴더 파일 목록">☰ 목록</button>'
-        f'<a class="btn btn--quiet btn--compact" href="{_esc(back_href)}">← 폴더</a>'
-        f"{_node_badge_html(kind, short=True)}"
+        f'<a class="btn btn--quiet btn--compact wb-icon-btn" href="{_esc(back_href)}" title="상위 폴더로 이동" aria-label="상위 폴더로 이동">←<span class="wb-desktop-only"> 폴더</span></a>'
+        '<button type="button" class="btn btn--quiet btn--compact wb-icon-btn" data-action="toggle-editor-files" aria-pressed="false" title="같은 폴더 파일 목록" aria-label="같은 폴더 파일 목록">☰<span class="wb-desktop-only"> 목록</span></button>'
+        f'<span class="wb-desktop-only">{_node_badge_html(kind, short=True)}</span>'
         f"{title_control_html}"
-        f'<button type="button" class="btn btn--quiet btn--compact" data-drive-pin="{_esc(nid)}" '
+        f'<button type="button" class="btn btn--quiet btn--compact wb-desktop-only" data-drive-pin="{_esc(nid)}" '
         f'data-csrf="{_esc(csrf_token)}" data-preserve-label="true" aria-pressed="{"true" if is_pinned else "false"}">'
         f'{"★ 고정됨" if is_pinned else "☆ 고정"}</button>'
-        '<details class="action-menu" data-popover-menu="true">'
+        '<details class="action-menu wb-desktop-only" data-popover-menu="true">'
         '<summary class="btn btn--quiet btn--compact">경로 ▾</summary>'
         f'<div class="action-menu__panel"><div class="wb-menu-note-box">{breadcrumb_html}<div class="dir-sub-meta">소유자: {_esc(node["owner_user_id"])} · {_esc(_ACCESS_LABELS.get(access_level, "열람"))}</div></div></div>'
         "</details>"
         "</div>"
         '<div class="wb-app-topbar__right">'
-        f'<span class="status-meta" data-wb-dirty-badge="true"><span class="status-dot status-dot--ok"></span>저장됨 v{ver_no}</span>'
+        f'<span class="status-meta wb-desktop-only" data-wb-dirty-badge="true"><span class="status-dot status-dot--ok"></span>저장됨 v{ver_no}</span>'
         f"{presence_topbar_html}"
         f"{save_controls_html}"
         f"{util_toggle_btn}"
         '<details class="action-menu" data-popover-menu="true">'
-        '<summary class="btn btn--compact">메뉴 · 버전 ▾</summary>'
+        '<summary class="btn btn--compact wb-menu-trigger" aria-label="파일 메뉴 및 버전">⋯<span class="wb-desktop-only"> 메뉴</span></summary>'
         '<div class="action-menu__panel" role="menu">'
+        f'<div class="wb-menu-note-box">{breadcrumb_html}<div class="dir-sub-meta">소유자: {_esc(node["owner_user_id"])} · {_esc(_ACCESS_LABELS.get(access_level, "열람"))} · v{ver_no}</div></div>'
+        '<hr class="nav-popover-sep">'
         f"{note_menu_input}"
+        f'<button type="button" class="nav-popover-item" data-drive-pin="{_esc(nid)}" '
+        f'data-csrf="{_esc(csrf_token)}" aria-pressed="{"true" if is_pinned else "false"}" role="menuitem">'
+        f'{"★ 고정됨" if is_pinned else "☆ 고정"}</button>'
+        f"{wb_menu_util_items}"
         f'<button type="button" class="nav-popover-item" data-dialog-open="drive-history-drawer" role="menuitem">버전 이력 · 복원 (v{ver_no})</button>'
         f"{share_menu_btn}"
         f"{clone_menu_item}"
@@ -1704,4 +1791,5 @@ def render_drive_file_editor_page(
         banner_kind=banner_kind,
         fluid=True,
         app_shell=(kind == "workbook"),
+        slim_nav=True,
     )

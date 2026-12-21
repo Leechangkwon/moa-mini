@@ -553,6 +553,7 @@ def render_market_catalog_page(
         "</div>"
         '<div class="rail-btn-row">'
         '<button type="submit" class="btn btn--primary">검색</button>'
+        '<button type="button" class="btn btn--compact" data-action="open-smart-from-search" data-source-input="mk-q">✦ 표로 추출</button>'
         f'<button type="button" class="btn{" btn--filter-on" if cat_adv_count > 0 else ""}" '
         'data-action="toggle-adv-filter" aria-expanded="false">'
         f'상세 필터{f" ({cat_adv_count})" if cat_adv_count > 0 else ""}</button>'

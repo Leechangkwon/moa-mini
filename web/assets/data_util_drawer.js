@@ -92,24 +92,36 @@ function steppedWidthClass(ratio) {
 
 export function initWorkbenchUtilities() {
   // 1. Toggle collapsible sibling file switcher & data utilization inspector inside 100dvh editor
-  const filesBtn = document.querySelector('[data-action="toggle-editor-files"]');
+  const filesBtns = Array.from(document.querySelectorAll('[data-action="toggle-editor-files"]'));
   const filesRail = document.querySelector('[data-editor-files-rail="true"]');
-  if (filesBtn && filesRail) {
-    filesBtn.addEventListener("click", () => {
-      const nextHidden = !filesRail.hidden;
-      filesRail.hidden = nextHidden;
-      filesBtn.setAttribute("aria-pressed", nextHidden ? "false" : "true");
-    });
+  if (filesBtns.length > 0 && filesRail) {
+    for (const filesBtn of filesBtns) {
+      filesBtn.addEventListener("click", () => {
+        const parentMenu = filesBtn.closest('details[data-popover-menu="true"]');
+        if (parentMenu instanceof HTMLDetailsElement) parentMenu.open = false;
+        const nextHidden = !filesRail.hidden;
+        filesRail.hidden = nextHidden;
+        for (const b of filesBtns) {
+          b.setAttribute("aria-pressed", nextHidden ? "false" : "true");
+        }
+      });
+    }
   }
 
-  const utilBtn = document.querySelector('[data-action="toggle-data-util"]');
+  const utilBtns = Array.from(document.querySelectorAll('[data-action="toggle-data-util"]'));
   const utilRail = document.querySelector('[data-data-util-rail="true"]');
-  if (utilBtn && utilRail) {
-    utilBtn.addEventListener("click", () => {
-      const nextHidden = !utilRail.hidden;
-      utilRail.hidden = nextHidden;
-      utilBtn.setAttribute("aria-pressed", nextHidden ? "false" : "true");
-    });
+  if (utilBtns.length > 0 && utilRail) {
+    for (const utilBtn of utilBtns) {
+      utilBtn.addEventListener("click", () => {
+        const parentMenu = utilBtn.closest('details[data-popover-menu="true"]');
+        if (parentMenu instanceof HTMLDetailsElement) parentMenu.open = false;
+        const nextHidden = !utilRail.hidden;
+        utilRail.hidden = nextHidden;
+        for (const b of utilBtns) {
+          b.setAttribute("aria-pressed", nextHidden ? "false" : "true");
+        }
+      });
+    }
   }
 
   // 2. Document side-by-side live split editor toggle
@@ -151,8 +163,10 @@ export function initWorkbenchUtilities() {
         if (res.ok) {
           const data = await res.json();
           const pinned = Boolean(data && data.pinned);
-          pinBtn.setAttribute("aria-pressed", pinned ? "true" : "false");
-          pinBtn.textContent = pinned ? "★ 고정됨" : "☆ 고정";
+          for (const matchingBtn of document.querySelectorAll(`[data-drive-pin="${nid}"]`)) {
+            matchingBtn.setAttribute("aria-pressed", pinned ? "true" : "false");
+            matchingBtn.textContent = pinned ? "★ 고정됨" : "☆ 고정";
+          }
         }
       } catch {
         /* ignore network errors */

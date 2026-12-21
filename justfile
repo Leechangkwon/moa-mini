@@ -5,6 +5,9 @@ default: harness
 harness:
     python harness/runner.py
 
+ai-score:
+    python -m apps.ops.ai_guideline_scorecard --record
+
 test:
     pytest tests -v
 

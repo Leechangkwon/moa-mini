@@ -18,3 +18,5 @@ moa-seed-bundle.json
 data/
 docs/backup-*/
 harness/reports/last-*.json
+harness/reports/ai_runtime_telemetry.jsonl
+poc/kakao_iris_web/runtime/

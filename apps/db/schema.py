@@ -533,6 +533,40 @@ CREATE TABLE IF NOT EXISTS archive_node_search_index (
     updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS archive_smart_index_state (
+    node_id TEXT PRIMARY KEY REFERENCES archive_nodes(id) ON DELETE CASCADE,
+    indexed_updated_at TEXT NOT NULL,
+    block_count INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS archive_smart_blocks (
+    block_id TEXT PRIMARY KEY,
+    node_id TEXT NOT NULL REFERENCES archive_nodes(id) ON DELETE CASCADE,
+    format_kind TEXT NOT NULL,
+    block_title TEXT NOT NULL,
+    location_label TEXT NOT NULL,
+    sheet_idx INTEGER NOT NULL DEFAULT 0,
+    cell_range TEXT NOT NULL DEFAULT '',
+    headers_json TEXT NOT NULL DEFAULT '[]',
+    row_keys_json TEXT NOT NULL DEFAULT '[]',
+    period_tags_json TEXT NOT NULL DEFAULT '[]',
+    table_rows_json TEXT NOT NULL DEFAULT '[]',
+    excerpt_text TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_smart_blocks_node
+    ON archive_smart_blocks(node_id, sheet_idx);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS archive_smart_fts USING fts5(
+    block_id UNINDEXED,
+    doc_title,
+    headers_text,
+    row_keys_text,
+    body_text,
+    tokenize='unicode61'
+);
+
 CREATE INDEX IF NOT EXISTS idx_archive_items_scope
     ON archive_items(sensitivity, entity_id, source_type, updated_at);
 

@@ -3,7 +3,8 @@
  */
 
 import { isImeComposing, openNativeDialog, setBusy } from "./shell.js";
-import { initWorkbenchUtilities } from "./data_util_drawer.js?v=2";
+import { initWorkbenchUtilities } from "./data_util_drawer.js?v=3";
+import { initSmartAssistant } from "./smart_assistant.js?v=7";
 
 function readStorage(key, fallback) {
   try {
@@ -761,7 +762,7 @@ function initLazyVaultEditors() {
   if (!document.querySelector('[data-wb-editor="true"], [data-ppt-editor="true"]')) {
     return;
   }
-  import("./workbook_editor.js?v=10")
+  import("./workbook_editor.js?v=12")
     .then((mod) => {
       if (mod && typeof mod.initVaultEditors === "function") {
         mod.initVaultEditors();
@@ -802,6 +803,8 @@ function initActions() {
 
   for (const opener of document.querySelectorAll("[data-dialog-open]")) {
     opener.addEventListener("click", () => {
+      const parentMenu = opener.closest('details[data-popover-menu="true"]');
+      if (parentMenu instanceof HTMLDetailsElement) parentMenu.open = false;
       const targetId = opener.getAttribute("data-dialog-open");
       if (!targetId) return;
       const dlg = document.getElementById(targetId);
@@ -1059,6 +1062,139 @@ function initDriveLifecycleControls() {
     });
   }
   initWorkbenchUtilities();
+  initPdfViewerControls();
+  initSmartAssistant();
+}
+
+function initPdfViewerControls() {
+  const root = document.querySelector('[data-pdf-viewer-root="true"]');
+  if (!(root instanceof HTMLElement)) return;
+
+  const readerPanel = root.querySelector('[data-pdf-panel="reader"]');
+  const framePanel = root.querySelector('[data-pdf-panel="frame"]');
+  const pageNav = root.querySelector('[data-pdf-page-nav="true"]');
+  const readerControls = root.querySelector('[data-pdf-reader-controls="true"]');
+  const modeBtns = Array.from(root.querySelectorAll("[data-pdf-mode-btn]"));
+  const pageCards = Array.from(root.querySelectorAll("[data-pdf-page-card]"));
+  const pageSelect = root.querySelector('[data-pdf-page-select="true"]');
+  const prevBtn = root.querySelector('[data-pdf-nav="prev"]');
+  const nextBtn = root.querySelector('[data-pdf-nav="next"]');
+  const searchInput = root.querySelector('[data-pdf-search="true"]');
+  const matchBadge = root.querySelector('[data-pdf-match-badge="true"]');
+
+  const totalPages = pageCards.length;
+  const initPageRaw = parseInt(root.getAttribute("data-pdf-initial-page") || "1", 10);
+  let currentPage = Number.isFinite(initPageRaw) && initPageRaw >= 1 ? initPageRaw : 1;
+  let searchComposing = false;
+
+  const updatePageFilter = () => {
+    const selectedVal = pageSelect instanceof HTMLSelectElement ? pageSelect.value : "all";
+    const query = searchInput instanceof HTMLInputElement ? searchInput.value.trim().toLowerCase() : "";
+    let visibleCount = 0;
+
+    for (const card of pageCards) {
+      const cardNo = card.getAttribute("data-pdf-page-card") || "";
+      const bodyEl = card.querySelector(".pdf-page-card__body");
+      const text = (bodyEl ? bodyEl.textContent || "" : card.textContent || "").toLowerCase();
+      const matchesQuery = !query || text.includes(query);
+      const matchesPage = query ? matchesQuery : (selectedVal === "all" || cardNo === selectedVal);
+      const show = matchesQuery && matchesPage;
+      card.hidden = !show;
+      if (show) visibleCount += 1;
+    }
+
+    if (matchBadge) {
+      matchBadge.textContent = query ? `일치 ${visibleCount} / ${totalPages}쪽` : `${totalPages}쪽`;
+    }
+    if (prevBtn instanceof HTMLButtonElement) {
+      prevBtn.disabled = Boolean(query) || totalPages <= 1 || currentPage <= 1;
+    }
+    if (nextBtn instanceof HTMLButtonElement) {
+      nextBtn.disabled = Boolean(query) || totalPages <= 1 || currentPage >= totalPages;
+    }
+  };
+
+  const setMode = (mode) => {
+    const isReader = mode === "reader";
+    if (readerPanel instanceof HTMLElement) readerPanel.hidden = !isReader;
+    if (framePanel instanceof HTMLElement) framePanel.hidden = isReader;
+    if (pageNav instanceof HTMLElement) pageNav.hidden = !isReader;
+    if (readerControls instanceof HTMLElement) readerControls.hidden = !isReader;
+    for (const btn of modeBtns) {
+      const active = btn.getAttribute("data-pdf-mode-btn") === mode;
+      btn.setAttribute("aria-selected", active ? "true" : "false");
+      btn.setAttribute("aria-pressed", active ? "true" : "false");
+    }
+    if (isReader) {
+      updatePageFilter();
+    }
+  };
+
+  for (const btn of modeBtns) {
+    btn.addEventListener("click", () => {
+      const targetMode = btn.getAttribute("data-pdf-mode-btn") || "reader";
+      setMode(targetMode);
+    });
+  }
+
+  if (pageSelect instanceof HTMLSelectElement) {
+    pageSelect.addEventListener("change", () => {
+      const v = pageSelect.value;
+      if (v !== "all") {
+        const parsed = parseInt(v, 10);
+        if (Number.isFinite(parsed) && parsed >= 1) {
+          currentPage = parsed;
+        }
+      }
+      updatePageFilter();
+    });
+  }
+
+  if (prevBtn instanceof HTMLButtonElement) {
+    prevBtn.addEventListener("click", () => {
+      if (currentPage > 1) {
+        currentPage -= 1;
+        if (pageSelect instanceof HTMLSelectElement) pageSelect.value = String(currentPage);
+        updatePageFilter();
+      }
+    });
+  }
+
+  if (nextBtn instanceof HTMLButtonElement) {
+    nextBtn.addEventListener("click", () => {
+      if (currentPage < totalPages) {
+        currentPage += 1;
+        if (pageSelect instanceof HTMLSelectElement) pageSelect.value = String(currentPage);
+        updatePageFilter();
+      }
+    });
+  }
+
+  if (searchInput instanceof HTMLInputElement) {
+    searchInput.addEventListener("compositionstart", () => {
+      searchComposing = true;
+    });
+    searchInput.addEventListener("compositionend", () => {
+      searchComposing = false;
+      updatePageFilter();
+    });
+    searchInput.addEventListener("input", (ev) => {
+      if (searchComposing || ev.isComposing || ev.keyCode === 229) return;
+      updatePageFilter();
+    });
+  }
+
+  const isNarrowViewport = Boolean(window.matchMedia && window.matchMedia("(max-width: 860px)").matches);
+  const browserHasInlinePdf = Boolean(window.navigator && window.navigator.pdfViewerEnabled);
+  const defaultMode = ((!browserHasInlinePdf || isNarrowViewport) && totalPages > 0) ? "reader" : "frame";
+  setMode(defaultMode);
+
+  if (defaultMode === "reader" && currentPage > 1) {
+    const targetCard = root.querySelector(`[data-pdf-page-card="${currentPage}"]`);
+    if (targetCard instanceof HTMLElement) {
+      targetCard.scrollIntoView({ block: "start" });
+    }
+  }
 }
 
 if (document.readyState === "loading") {

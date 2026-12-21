@@ -11,6 +11,18 @@
           }
         ]
       }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./scripts/post-tool-trim.js",
+            "timeout": 5
+          }
+        ]
+      }
     ]
   }
 }

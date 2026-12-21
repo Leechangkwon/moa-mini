@@ -2082,6 +2082,12 @@ def ingest_drive_file(
         {"name": norm_fname, "node_kind": node_kind, "phi_redactions": phi_redactions},
     )
     upsert_node_search_index(store, node_id, node_kind, norm_fname[:140], summary_txt, clean_content)
+    try:
+        from apps.market.smart_engine import index_single_node
+
+        index_single_node(store, paths, node_id)
+    except Exception:
+        pass
     saved = get_archive_node(store, node_id)
     if saved is None:
         raise RuntimeError(f"failed_to_load_saved_node:{node_id}")
@@ -2169,6 +2175,13 @@ def save_drive_node_content(
         {"version_no": next_ver, "phi_redactions": phi_redactions},
     )
     upsert_node_search_index(store, node_id, kind, clean_title, new_summary, clean_content)
+    try:
+        from apps.core.paths import AppPaths
+        from apps.market.smart_engine import index_single_node
+
+        index_single_node(store, AppPaths.from_env(), node_id)
+    except Exception:
+        pass
     updated = get_archive_node(store, node_id)
     if updated is None:
         raise RuntimeError(f"failed_to_load_updated_node:{node_id}")
@@ -2431,6 +2444,60 @@ def load_drive_node_raw_bytes(
     if kind == "workbook":
         return node, export_workbook_to_xlsx_bytes(content_obj)
     return node, export_node_to_markdown_bytes(node, content_obj)
+
+
+def load_pdf_reader_pages(
+    store: DatabaseStore,
+    paths: AppPaths,
+    node_id: str,
+) -> list[dict[str, Any]]:
+    """Return PHI-sanitized page texts for in-app PDF reading (mobile & desktop)."""
+    with store.connection() as conn:
+        rows = conn.execute(
+            "SELECT sheet_idx, location_label, excerpt_text FROM archive_smart_blocks "
+            "WHERE node_id = ? AND format_kind = 'pdf_page' ORDER BY sheet_idx ASC, block_id ASC",
+            (node_id,),
+        ).fetchall()
+    pages: list[dict[str, Any]] = []
+    for r in rows:
+        lbl = str(r["location_label"] or "")
+        txt = str(r["excerpt_text"] or "").strip()
+        if not txt or lbl.startswith("Page 1~"):
+            continue
+        p_no = int(r["sheet_idx"] or 0) + 1
+        pages.append(
+            {
+                "page_no": p_no,
+                "label": lbl or f"Page {p_no}",
+                "text": txt,
+            }
+        )
+    if pages:
+        return pages
+
+    try:
+        node, raw_bytes = load_drive_node_raw_bytes(store, paths, node_id)
+        if str(node.get("node_kind") or "") != "pdf" or not raw_bytes:
+            return []
+        from pypdf import PdfReader  # type: ignore
+
+        reader = PdfReader(io.BytesIO(raw_bytes))
+        for idx, page in enumerate(reader.pages[:60], start=1):
+            raw_txt = page.extract_text() or ""
+            clean_txt, _ = _redact_inline_phi(raw_txt)
+            clean_txt = re.sub(r"[ \t]+", " ", clean_txt).strip()
+            if not clean_txt or scan_text_for_phi(clean_txt):
+                continue
+            pages.append(
+                {
+                    "page_no": idx,
+                    "label": f"Page {idx}",
+                    "text": clean_txt[:2600],
+                }
+            )
+    except Exception:
+        return []
+    return pages
 
 
 def create_blank_drive_file(
@@ -2772,6 +2839,19 @@ def build_drive_node_quick_peek(
         preview_text = "\n".join(lines)[:900]
     elif kind == "binary":
         preview_text = str(content.get("preview_text") or "")[:900]
+    elif kind == "pdf":
+        with store.connection() as conn:
+            pdf_rows = conn.execute(
+                "SELECT location_label, excerpt_text FROM archive_smart_blocks "
+                "WHERE node_id = ? AND format_kind = 'pdf_page' ORDER BY sheet_idx ASC, block_id ASC LIMIT 2",
+                (node_id,),
+            ).fetchall()
+        pdf_lines = [
+            f"[{r['location_label']}]\n{str(r['excerpt_text'])[:420]}"
+            for r in pdf_rows
+            if str(r["excerpt_text"] or "").strip() and not str(r["location_label"] or "").startswith("Page 1~")
+        ]
+        preview_text = "\n\n".join(pdf_lines)[:900]
 
     return {
         "id": str(node["id"]),

@@ -1039,6 +1039,7 @@ function initSingleWorkbookEditor(root) {
   };
 
   const renderTabs = () => {
+    root.dataset.activeSheetIdx = String(state.activeSheetIdx);
     if (sheetCountEl) {
       sheetCountEl.textContent = String(state.sheets.length);
     }
@@ -2717,6 +2718,30 @@ function initSingleWorkbookEditor(root) {
       }
     });
   }
+
+  window.addEventListener("moa:smart-append-sheet", (ev) => {
+    const detail = ev && ev.detail ? ev.detail : null;
+    const newSh = detail ? detail.sheet : null;
+    if (!newSh || typeof newSh !== "object") return;
+    pushUndoSnapshot();
+    const copySh = JSON.parse(JSON.stringify(newSh));
+    normalizeSheetMatrix(copySh);
+    state.sheets.push(copySh);
+    state.activeSheetIdx = state.sheets.length - 1;
+    state.selR = 0;
+    state.selC = 0;
+    state.endR = 0;
+    state.endC = 0;
+    recalculateWorkbook(state.sheets);
+    if (baseVersionInput && detail.version) {
+      baseVersionInput.value = String(detail.version);
+    }
+    if (hiddenJson) {
+      hiddenJson.value = JSON.stringify({ sheets: state.sheets });
+    }
+    renderTabs();
+    renderGrid(true);
+  });
 
   renderTabs();
   renderGrid();

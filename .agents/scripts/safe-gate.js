@@ -7,6 +7,26 @@
  * Always exits 0 with strict protojson output ({ decision, reason? }). Fails closed (deny).
  */
 
+const fs = require('node:fs');
+const path = require('node:path');
+
+function appendTelemetry(decision, reason) {
+  if (process.env.MOA_SCORECARD_PROBE === '1') return;
+  try {
+    const telDir = path.resolve(__dirname, '..', '..', 'harness', 'reports');
+    fs.mkdirSync(telDir, { recursive: true });
+    const rec = {
+      ts: new Date().toISOString(),
+      event: 'hook_pre',
+      decision: String(decision || 'allow'),
+      reason: decision === 'allow' ? '' : String(reason || '')
+    };
+    fs.appendFileSync(path.join(telDir, 'ai_runtime_telemetry.jsonl'), JSON.stringify(rec) + '\n', 'utf8');
+  } catch {
+    // Fail-safe: never disrupt hook stdout JSON contract
+  }
+}
+
 function emit(decision, reason) {
   const payload = reason ? { decision, reason } : { decision };
   process.stdout.write(JSON.stringify(payload) + '\n');
@@ -18,11 +38,11 @@ const DENY_RULES = [
     reason: 'Blocked destructive recursive delete targeting root or home directory.'
   },
   {
-    re: /\b(?:Remove-Item|ri|rm|del|erase|rd|rmdir)\b[^\n]*(?:-Rec(?:urse)?\b[^\n]*(?:["']?(?:[a-zA-Z]:[\\/]|\/|~|\$env:USERPROFILE|\$HOME)["']?(?=$|[\s;&|]))|(?:["']?(?:[a-zA-Z]:[\\/]|\/|~|\$env:USERPROFILE|\$HOME)["']?(?=$|[\s;&|]))[^\n]*-Rec(?:urse)?\b)/i,
+    re: /\b(?:Remove-Item|ri|rm|del|erase|rd|rmdir)\b[^\n]*(?:-Rec(?:urse)?\b[^\n]*(?:["']?(?:[a-zA-Z]:[\\/]+(?:\*)?|\/|~|\$env:USERPROFILE|\$HOME)["']?(?=$|[\s;&|]))|(?:["']?(?:[a-zA-Z]:[\\/]+(?:\*)?|\/|~|\$env:USERPROFILE|\$HOME)["']?(?=$|[\s;&|]))[^\n]*-Rec(?:urse)?\b)/i,
     reason: 'Blocked destructive PowerShell recursive delete targeting root or home directory.'
   },
   {
-    re: /\b(?:rd|rmdir)\b[^\n]*\/s\b[^\n]*["']?(?:[a-zA-Z]:[\\/]|\\)["']?(?=$|[\s;&|])/i,
+    re: /\b(?:rd|rmdir)\b[^\n]*\/s\b[^\n]*["']?(?:[a-zA-Z]:[\\/]+|\\)["']?(?=$|[\s;&|])/i,
     reason: 'Blocked destructive Windows directory delete targeting drive root.'
   },
   {
@@ -66,12 +86,28 @@ const DENY_RULES = [
     reason: 'Blocked shell redirection targeting hooks.json.'
   },
   {
-    re: /\b(?:sed\s+-i|tee|cp|mv|rm|chmod|chown|python3?|node|Set-Content|sc|Add-Content|ac|Out-File|Remove-Item|ri|del|erase|Copy-Item|Move-Item|Rename-Item|ren)\b[^\n]*safe-gate\.js\b/i,
-    reason: 'Blocked command modifying or deleting safe-gate.js.'
+    re: /\b(?:cat|type|head|tail|sed|awk|tee|cp|mv|rm|chmod|chown|node|python|Get-Content|gc|Set-Content|sc|Add-Content|ac|Out-File|Remove-Item|ri|del|erase|Copy-Item|Move-Item|Rename-Item|ren)\b[^\n]*(?:safe-gate|post-tool-trim)\.js\b/i,
+    reason: 'Blocked command accessing or tampering with hook guard scripts.'
   },
   {
-    re: /(?:>|>>)\s*[^\n]*safe-gate\.js\b/i,
-    reason: 'Blocked shell redirection targeting safe-gate.js.'
+    re: /(?:>|>>)\s*[^\n]*(?:safe-gate|post-tool-trim)\.js\b/i,
+    reason: 'Blocked shell redirection targeting hook guard scripts.'
+  },
+  {
+    re: /\|\s*(?:sudo\s+)?(?:\/(?:usr\/)?bin\/)?(?:sh|bash|zsh|dash|ksh|pwsh|powershell|cmd|iex|Invoke-Expression)\b/i,
+    reason: 'Blocked generic pipe-to-shell or Invoke-Expression execution.'
+  },
+  {
+    re: /\b(?:sh|bash|zsh|dash|ksh|pwsh|powershell|python3?|node)\b[^\n]*<<-?\s*['"]?[A-Za-z0-9_]+['"]?/i,
+    reason: 'Blocked heredoc shell/interpreter execution (deny-rule bypass risk).'
+  },
+  {
+    re: /\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]*\s[-/](?:e|ec|enc|encodedcommand)\b/i,
+    reason: 'Blocked encoded PowerShell command execution (deny-rule bypass risk).'
+  },
+  {
+    re: /\b(?:python3?|py|node)(?:\.exe)?\b[\s\S]*?\s-(?:c|e|p)\b[\s\S]*?(?:\bos\.environ\b|\bprocess\.env\b|(?:^|[\s"'/\\=(])\.env(?:\.(?!example\b|sample\b|template\b))|[\\/]?(?:bronze|phi-vault|L0_BRONZE_PHI)\b|\bhooks\.json\b|\bsafe-gate\.js\b|\bpost-tool-trim\.js\b)/i,
+    reason: 'Blocked inline interpreter access to environment dumps, secrets, PHI bronze files, or hook scripts.'
   }
 ];
 
@@ -168,6 +204,7 @@ function readStdin() {
     }
 
     const result = evaluateCommand(command);
+    appendTelemetry(result.decision, result.reason);
     emit(result.decision, result.reason);
   } catch (err) {
     const msg = err && err.message ? err.message : String(err);

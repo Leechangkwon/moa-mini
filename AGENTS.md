@@ -6,6 +6,7 @@ Lean always-on guidance for `MOA-Mini` (Windows dev/test -> Apple Silicon Mac mi
 
 ## Core Commands
 - Harness (all 6 gates): `python harness/runner.py`
+- AI guideline scorecard: `python -m apps.ops.ai_guideline_scorecard`
 - Browser/UI gate: `node harness/gates/06_browser_modern.mjs`
 - Tests: `pytest tests -v`
 - Local dev server: `python -m apps.web.server` (`http://127.0.0.1:8787`)
@@ -21,7 +22,9 @@ Lean always-on guidance for `MOA-Mini` (Windows dev/test -> Apple Silicon Mac mi
 - Make the minimal scoped change needed; follow existing conventions before adding abstractions or dependencies (do not add `package.json` unless requested).
 - Never read, print, commit, or expose `.env` (`.env.example` is safe), credentials, tokens, or `data/` bronze/PHI files.
 - Never run unverified remote install scripts (`curl|sh`, `iwr|iex`) or untrusted optimizer packs (e.g., `Smart-Token-Optimizer-2026`).
-- Keep `.agents/hooks.json`, `.agents/scripts/safe-gate.js`, and `harness/` gates intact unless explicitly asked to modify them.
+- Verify package names exist in the official registry before installing (mitigate Slopsquatting), review third-party MCP servers/skills (`SANDWORM_MODE`, `GlassWorm`, `ClawHavoc`), and never extract Antigravity OAuth tokens to unofficial tools.
+- For local model weights, enforce `trust_remote_code=False` and `safetensors`; never bypass shell deny rules via heredoc, pipe-to-shell, or encoded commands.
+- Keep `.agents/hooks.json`, `.agents/scripts/safe-gate.js`, `.agents/scripts/post-tool-trim.js`, and `harness/` gates intact unless explicitly asked to modify them.
 
 ## Verification Habit
 - Run relevant deterministic checks (`python harness/runner.py`, `pytest tests -v`, `node harness/gates/06_browser_modern.mjs`) before claiming completion.

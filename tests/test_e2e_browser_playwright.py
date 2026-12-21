@@ -289,3 +289,81 @@ def test_e2e_browser_zero_cls_layout_lock_and_mobile_touch_bars(tmp_path: Path) 
             assert console_errors == []
         finally:
             browser.close()
+
+
+def test_e2e_browser_mobile_pdf_reader_head_and_clickable_smart_title(tmp_path: Path) -> None:
+    from urllib.request import Request, urlopen
+
+    from apps.market.drive_vault import create_drive_folder, ingest_drive_file
+    from tests.test_sprint17_smart_data_engine import _make_sample_pdf_bytes
+
+    with _live_server(tmp_path) as (base_url, store, _app), sync_playwright() as pw:
+        ceo = store.get_user_principal("ceo")
+        assert ceo is not None
+        fld = create_drive_folder(store, ceo, name="970 재무실", visibility="internal")
+        raw_pdf = _make_sample_pdf_bytes("WeberLabs FY2025 Audit Report Summary")
+        pdf_node = ingest_drive_file(
+            store,
+            _app.paths,
+            ceo,
+            filename="[연결]위버랩스_FY2025감사보고서.pdf",
+            raw_bytes=raw_pdf,
+            parent_id=str(fld["id"]),
+            visibility="internal",
+        )
+        pdf_id = str(pdf_node["id"])
+
+        browser = _launch_browser(pw)
+        try:
+            ctx = browser.new_context(viewport={"width": 390, "height": 844})
+            page = ctx.new_page()
+            page_errors, console_errors = _attach_error_listeners(page)
+
+            _login_as_ceo(page, base_url)
+            mkt_nav_box = page.locator("header.moa-nav").bounding_box()
+            assert mkt_nav_box and mkt_nav_box["height"] <= 105
+
+            cookies_list = ctx.cookies()
+            sess_cookie = "; ".join(f"{c['name']}={c['value']}" for c in cookies_list)
+            head_req = Request(
+                f"{base_url}/market/drive/{pdf_id}/raw",
+                method="HEAD",
+                headers={"Cookie": sess_cookie},
+            )
+            with urlopen(head_req, timeout=5) as head_resp:
+                assert head_resp.status == 200
+                assert head_resp.headers.get("Accept-Ranges") == "bytes"
+
+            # Smart Assistant "보고서" query renders clickable title link on mobile
+            page.click('[data-action="open-smart-assistant"]')
+            drawer = page.locator("#smart-assistant-drawer")
+            drawer.wait_for(state="visible")
+            page.fill("#smart-q-input", "보고서")
+            page.click('[data-smart-submit="true"]')
+            title_link = page.locator("#smart-assistant-drawer a.dir-title-link", has_text="위버랩스_FY2025감사보고서").first
+            title_link.wait_for(state="visible")
+            title_link.click()
+
+            # Mobile viewport automatically shows in-app text reader panel with searchable page cards
+            reader_panel = page.locator('[data-pdf-panel="reader"]')
+            reader_panel.wait_for(state="visible")
+            slim_nav_box = page.locator("header.moa-nav").bounding_box()
+            topbar_box = page.locator(".wb-app-topbar").bounding_box()
+            first_card_box = page.locator('[data-pdf-page-card="1"]').bounding_box()
+            assert slim_nav_box and slim_nav_box["height"] <= 56
+            assert topbar_box and topbar_box["height"] <= 56
+            assert first_card_box and first_card_box["y"] <= 235
+
+            page.click("summary.nav-profile-trigger")
+            reauth_item = page.locator('.nav-profile-menu [data-dialog-open="reauth-dialog"]')
+            reauth_item.wait_for(state="visible")
+            page.click("summary.nav-profile-trigger")
+
+            assert page.locator("[data-pdf-page-card]").count() >= 1
+            page.fill('[data-pdf-search="true"]', "WeberLabs")
+            assert "일치" in (page.locator('[data-pdf-match-badge="true"]').text_content() or "")
+
+            assert page_errors == []
+            assert console_errors == []
+        finally:
+            browser.close()

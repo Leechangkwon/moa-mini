@@ -558,6 +558,30 @@ CREATE INDEX IF NOT EXISTS idx_archive_node_perms_subj ON archive_node_permissio
 CREATE INDEX IF NOT EXISTS idx_archive_node_revs_node ON archive_node_revisions(node_id, version_no DESC);
 CREATE INDEX IF NOT EXISTS idx_archive_node_recents_user ON archive_node_recents(user_id, viewed_at DESC);
 
+CREATE TABLE IF NOT EXISTS archive_smart_index_state (
+    node_id TEXT PRIMARY KEY REFERENCES archive_nodes(id) ON DELETE CASCADE,
+    indexed_updated_at TEXT NOT NULL,
+    block_count INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS archive_smart_blocks (
+    block_id TEXT PRIMARY KEY,
+    node_id TEXT NOT NULL REFERENCES archive_nodes(id) ON DELETE CASCADE,
+    format_kind TEXT NOT NULL,
+    block_title TEXT NOT NULL,
+    location_label TEXT NOT NULL,
+    sheet_idx INTEGER NOT NULL DEFAULT 0,
+    cell_range TEXT NOT NULL DEFAULT '',
+    headers_json TEXT NOT NULL DEFAULT '[]',
+    row_keys_json TEXT NOT NULL DEFAULT '[]',
+    period_tags_json TEXT NOT NULL DEFAULT '[]',
+    table_rows_json TEXT NOT NULL DEFAULT '[]',
+    excerpt_text TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_smart_blocks_node ON archive_smart_blocks(node_id, sheet_idx);
+
 CREATE OR REPLACE FUNCTION reject_locked_row_mutation() RETURNS TRIGGER AS $$
 BEGIN
     IF OLD.is_locked IS TRUE THEN

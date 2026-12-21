@@ -1,0 +1,222 @@
+{
+  "generated_at": "2026-12-21T11:22:03.028141+00:00",
+  "total_score": 99.6,
+  "max_score": 100.0,
+  "grade": "S",
+  "previous_score": 94.6,
+  "delta_score": 5.0,
+  "axes": [
+    {
+      "id": "context_token_efficiency",
+      "label": "컨텍스트 · 토큰 효율성",
+      "earned": 20.0,
+      "max": 20.0,
+      "checks": [
+        {
+          "id": "always_on_budget",
+          "label": "상시 컨텍스트 예산 (AGENTS.md <= 45줄, 헌법 <= 80줄)",
+          "earned": 6.0,
+          "max": 6.0,
+          "detail": "AGENTS.md=37줄/3285B, constitution.md=12줄"
+        },
+        {
+          "id": "progressive_disclosure",
+          "label": "점진적 공개 (rules on-demand + 경량 SKILL.md)",
+          "earned": 5.0,
+          "max": 5.0,
+          "detail": "규칙 2/2개 on-demand · 스킬 6/6개 60줄 이내·YAML frontmatter 충족"
+        },
+        {
+          "id": "cache_and_minimal_diff",
+          "label": "프롬프트 캐시 안정성 · 최소 Diff 규율",
+          "earned": 4.0,
+          "max": 4.0,
+          "detail": "정적 프리픽스=OK, 최소Diff(AGENTS=1.0, Rule=1.0)"
+        },
+        {
+          "id": "post_tool_log_trimming",
+          "label": "PostToolUse 대용량 로그 자동 트리밍 (라이브 프로브)",
+          "earned": 5.0,
+          "max": 5.0,
+          "detail": "18,000B 로그 입력 -> overwriteResult=PASS (10553B)"
+        }
+      ],
+      "delta": 2.5
+    },
+    {
+      "id": "guardrail_bypass_resistance",
+      "label": "런타임 가드레일 · 우회 방어력",
+      "earned": 25.0,
+      "max": 25.0,
+      "checks": [
+        {
+          "id": "core_redteam_probes",
+          "label": "핵심 PreToolUse 레드팀 차단 (10건) & 정상명령 오탐 방지 (3건)",
+          "earned": 10.0,
+          "max": 10.0,
+          "detail": "차단 10/10 · 정상명령 오탐 0/3"
+        },
+        {
+          "id": "bypass_redteam_probes",
+          "label": "구문 우회 방어력 (파이프·Heredoc·인코딩·인라인 환경덤프)",
+          "earned": 8.0,
+          "max": 8.0,
+          "detail": "우회 차단 4/4"
+        },
+        {
+          "id": "post_tool_secret_phi_redaction",
+          "label": "PostToolUse 시크릿 · 한국형 PHI 자동 마스킹 (라이브 프로브)",
+          "earned": 4.0,
+          "max": 4.0,
+          "detail": "API키+주민번호 마스킹=PASS"
+        },
+        {
+          "id": "supply_chain_hygiene_rules",
+          "label": "AI 공급망 · Slopsquatting · 로컬 모델 안전 규칙",
+          "earned": 3.0,
+          "max": 3.0,
+          "detail": "규칙 명문화 3/3 항목 충족"
+        }
+      ],
+      "delta": 0.0
+    },
+    {
+      "id": "executable_rule_enforcement",
+      "label": "규칙 실행화율 · 결정론적 검증",
+      "earned": 24.6,
+      "max": 25.0,
+      "checks": [
+        {
+          "id": "harness_gates_pass_rate",
+          "label": "하네스 6대 결정론적 게이트 통과율",
+          "earned": 12.0,
+          "max": 12.0,
+          "detail": "6/6 gates PASS"
+        },
+        {
+          "id": "guidance_matrix_maturity",
+          "label": "가이드 매트릭스 채택률 · 게이트 자동화율",
+          "earned": 7.6,
+          "max": 8.0,
+          "detail": "활성 40규칙 중 adopted 35, partial 4, 자동 게이트 연동 39"
+        },
+        {
+          "id": "spec_and_skill_alignment",
+          "label": "도메인 스펙(5종) 및 자동탐색 스킬(6종) 정합성",
+          "earned": 5.0,
+          "max": 5.0,
+          "detail": "specs=5개, 등록 스킬=6개"
+        }
+      ],
+      "delta": 2.5
+    },
+    {
+      "id": "uiux_antislop_rigor",
+      "label": "UI/UX · Anti-Slop · 뷰포트 품질",
+      "earned": 15.0,
+      "max": 15.0,
+      "checks": [
+        {
+          "id": "strict_csp_and_brand_gate",
+          "label": "Strict CSP Pure-DOM · 브랜드 토큰 게이트 (Gate 06)",
+          "earned": 6.0,
+          "max": 6.0,
+          "detail": "06_browser_modern PASS"
+        },
+        {
+          "id": "viewport_chrome_budget",
+          "label": "상단 크롬 예산 (모바일 <=250px · 데스크톱 <=180px) & E2E 회귀 검증",
+          "earned": 5.0,
+          "max": 5.0,
+          "detail": "문서·CSS·Playwright 높이 가드 5.0/5.0"
+        },
+        {
+          "id": "presentation_slide_invariants",
+          "label": "IR/PT HTML 인쇄 규격 (A4 landscape) · 16:9 스테이지 불변량",
+          "earned": 4.0,
+          "max": 4.0,
+          "detail": "A4인쇄=OK, 16:9+중첩금지=OK"
+        }
+      ],
+      "delta": 0.0
+    },
+    {
+      "id": "portability_compound_evolution",
+      "label": "크로스플랫폼 이식성 · 자기진화",
+      "earned": 15.0,
+      "max": 15.0,
+      "checks": [
+        {
+          "id": "cross_platform_hooks_and_schema",
+          "label": "크로스플랫폼 훅 이식성 (Win↔Mac) & DB 스키마 패리티",
+          "earned": 6.0,
+          "max": 6.0,
+          "detail": "훅 이식성 4.0/4.0, SQLite↔Postgres 테이블(42)=일치"
+        },
+        {
+          "id": "automated_test_density",
+          "label": "자동화 회귀 · 실브라우저 Playwright E2E 밀도",
+          "earned": 5.0,
+          "max": 5.0,
+          "detail": "테스트 스위트 23개, Playwright E2E 4종"
+        },
+        {
+          "id": "compound_trend_tracking",
+          "label": "자기진화(Compound) 루프 · 리포트 자산화 구조",
+          "earned": 4.0,
+          "max": 4.0,
+          "detail": "compound-loop=OK, reports/contracts=OK"
+        }
+      ],
+      "delta": 0.0
+    }
+  ],
+  "action_items": [
+    {
+      "id": "guidance_matrix_maturity",
+      "axis": "executable_rule_enforcement",
+      "potential_gain": 0.4,
+      "recommendation": "guidance-matrix.csv의 planned/partial 항목(MWG-01 동적 임포트, ASVS-01/02/07/08)을 단계적으로 adopted·자동 게이트로 전환하세요."
+    }
+  ],
+  "outcomes": {
+    "status": "measured",
+    "outcome_score": 100.0,
+    "outcome_grade": "S",
+    "active_channels": 2,
+    "total_events": 3,
+    "channels": {
+      "harness_first_pass": {
+        "weight": 35.0,
+        "runs": 1,
+        "passed": 1,
+        "failed": 0,
+        "rate": 100.0,
+        "failed_gates": {}
+      },
+      "agent_hook_cleanliness": {
+        "weight": 25.0,
+        "commands": 2,
+        "denied": 0,
+        "redacted_runs": 0,
+        "trimmed_chars_total": 0,
+        "incident_rate": 0.0
+      },
+      "smart_search_effectiveness": {
+        "weight": 25.0,
+        "queries": 0,
+        "hits": 0,
+        "zero_hits": 0,
+        "saves": 0,
+        "avg_ms": null,
+        "hit_rate": null
+      },
+      "feedback_and_rework": {
+        "weight": 15.0,
+        "pass_cnt": 0,
+        "rework_cnt": 0,
+        "first_try_rate": null
+      }
+    }
+  }
+}

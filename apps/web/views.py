@@ -90,6 +90,7 @@ def render_shell(
     lang: str = "ko",
     fluid: bool = False,
     app_shell: bool = False,
+    slim_nav: bool = False,
 ) -> str:
     """Wrap page content in strict-CSP accessible MOA-Mini shell (ZERONATE TU & MARTH v1.9)."""
     nav_links_html = ""
@@ -106,10 +107,15 @@ def render_shell(
             )
         nav_links_html = '<div class="moa-nav__links">' + "".join(link_tags) + "</div>"
 
-        reauth_label = "● 대외비 인증됨(15분)" if reauth_fresh else "대외비 재인증"
-        reauth_btn = (
-            f'<button type="button" class="btn btn--compact btn--gold no-print" data-dialog-open="reauth-dialog">{_esc(reauth_label)}</button>'
+        reauth_label = "● 대외비 인증됨 (15분 연장)" if reauth_fresh else "🔒 대외비(L1) 재인증"
+        reauth_menu_item = (
+            f'<button type="button" class="nav-popover-item" data-dialog-open="reauth-dialog" role="menuitem">{_esc(reauth_label)}</button>'
             if user.role in (Role.SUPER_ADMIN, Role.EXECUTIVE, Role.HQ_MANAGER)
+            else ""
+        )
+        reauth_dot = (
+            '<span class="status-dot status-dot--ok" title="대외비 재인증 활성"></span>'
+            if (reauth_fresh and user.role in (Role.SUPER_ADMIN, Role.EXECUTIVE, Role.HQ_MANAGER))
             else ""
         )
         initial_ch = (display_name or user.user_id or "U").strip()[:1].upper()
@@ -125,11 +131,12 @@ def render_shell(
         )
         actions_html = (
             '<div class="moa-nav__actions">'
-            + reauth_btn
+            '<button type="button" class="btn btn--compact no-print" data-action="open-smart-assistant" aria-haspopup="dialog" title="스마트 데이터 찾기·정리 (Ctrl+K)">✦ <span class="nav-label-full">데이터 찾기·정리</span><span class="nav-label-short">검색</span></button>'
             + '<details class="nav-profile-menu no-print" data-popover-menu="true">'
-            + '<summary class="btn btn--compact nav-profile-trigger">'
+            + f'<summary class="btn btn--compact nav-profile-trigger" aria-label="{_esc(display_name)} 계정 및 화면 설정">'
             + f'<span class="monogram monogram--sm" aria-hidden="true">{_esc(initial_ch)}</span>'
-            + f'<span>{_esc(display_name)}</span>'
+            + f'<span class="nav-profile-name">{_esc(display_name)}</span>'
+            + reauth_dot
             + '<span aria-hidden="true">▾</span>'
             + "</summary>"
             + '<div class="nav-popover-panel" role="menu">'
@@ -137,6 +144,7 @@ def render_shell(
             + f'<strong>{_esc(display_name)}</strong>'
             + f'<span class="status-meta">{_esc(user.user_id)} · {_esc(user.role.value)}</span>'
             + "</div>"
+            + reauth_menu_item
             + '<button type="button" class="nav-popover-item" data-action="toggle-theme" aria-pressed="false" role="menuitem">테마: MARTH 다크로 전환</button>'
             + '<button type="button" class="nav-popover-item" data-action="toggle-contrast" aria-pressed="false" role="menuitem">접근성: 고대비 모드</button>'
             + '<a class="nav-popover-item" href="/account" role="menuitem">내 계정 · 개인 노션 연동</a>'
@@ -166,7 +174,49 @@ def render_shell(
             '<button type="button" class="btn" data-dialog-close="true">닫기</button>'
             "</div></form></dialog>"
         )
-        fab_html = ""
+        fab_html = (
+            f'<dialog class="smart-drawer no-print" id="smart-assistant-drawer" aria-labelledby="smart-drawer-title" data-csrf="{_esc(csrf_token)}">'
+            '<div class="smart-drawer__head">'
+            '<div class="smart-drawer__title-wrap">'
+            '<h2 id="smart-drawer-title" class="smart-drawer__title">스마트 데이터 탐색 · 표 조립</h2>'
+            "</div>"
+            '<div class="smart-drawer__head-btns">'
+            '<button type="button" class="btn btn--quiet btn--compact" data-smart-action="toggle-wide" aria-pressed="false">⤢ 넓게</button>'
+            '<button type="button" class="btn btn--quiet btn--compact" data-dialog-close="true">닫기</button>'
+            "</div>"
+            "</div>"
+            '<form class="smart-drawer__form" data-smart-form="true" data-ime-safe="true">'
+            '<label for="smart-q-input" class="sr-only">찾거나 정리할 데이터 조건 입력</label>'
+            '<input id="smart-q-input" type="search" placeholder="예: 리팅 플랜 24~25년 지점별 매출 비교, IR 진행 중 투자사">'
+            '<button type="submit" class="btn btn--primary btn--compact" data-smart-submit="true">찾아 정리</button>'
+            "</form>"
+            '<div class="smart-drawer__presets" data-smart-presets="true">'
+            '<button type="button" class="chip smart-preset-chip" data-smart-preset="리팅 플랜 24~25년 지점별 매출 비교">리팅·플랜 매출 비교</button>'
+            '<button type="button" class="chip smart-preset-chip" data-smart-preset="IR 반출 이력 중 진행 중 투자사">IR 진행 중 건</button>'
+            '<button type="button" class="chip smart-preset-chip" data-smart-preset="2028 시나리오별 개원월 매출 요약">2028 시나리오 요약</button>'
+            '<button type="button" class="chip chip--gold smart-preset-chip" data-smart-action="normalize-active-sheet" hidden>현재 시트 병합 해제·1단 정제</button>'
+            "</div>"
+            '<div class="smart-slot-bar" data-smart-pipeline="true" aria-live="polite"></div>'
+            '<div class="smart-view-tabs" role="tablist" aria-label="결과 보기 전환">'
+            '<button type="button" class="tab-btn" role="tab" data-smart-tab="base" aria-selected="true" aria-pressed="true">기본 정제 표</button>'
+            '<button type="button" class="tab-btn" role="tab" data-smart-tab="pivot" aria-selected="false" aria-pressed="false">피벗 · 요약</button>'
+            '<button type="button" class="tab-btn" role="tab" data-smart-tab="excerpts" aria-selected="false" aria-pressed="false">문서 · PDF 발췌</button>'
+            '<button type="button" class="tab-btn" role="tab" data-smart-tab="sources" aria-selected="false" aria-pressed="false">식별된 출처</button>'
+            "</div>"
+            '<div class="smart-drawer__body" data-smart-results="true">'
+            '<div class="smart-empty-state">찾고 싶은 키워드나 정리 조건을 입력하면 엑셀·PPT·PDF·문서·마켓 원장을 0.1초 내에 식별해 표준 표로 조립합니다.</div>'
+            "</div>"
+            '<div class="smart-dock" data-smart-dock="true">'
+            '<div class="smart-dock__actions">'
+            '<button type="button" class="btn btn--primary btn--compact" data-smart-save="new_workbook" disabled>새 엑셀 파일로 저장</button>'
+            '<button type="button" class="btn btn--compact" data-smart-save="append_sheet" hidden disabled>+ 현재 엑셀 새 시트 삽입</button>'
+            '<button type="button" class="btn btn--compact" data-smart-save="new_briefing_md" disabled>브리핑 문서(.md) 저장</button>'
+            '<button type="button" class="btn btn--quiet btn--compact" data-smart-action="copy-tsv" disabled>표 복사</button>'
+            "</div>"
+            '<div class="smart-dock__feedback" data-smart-feedback="true" aria-live="polite" hidden></div>'
+            "</div>"
+            "</dialog>"
+        )
     else:
         actions_html = (
             '<div class="moa-nav__actions">'
@@ -193,11 +243,12 @@ def render_shell(
 
     brand_href = "/ir" if (user and user.role == Role.INVESTOR) else ("/market" if user else "/login")
     main_cls = "container container--fluid stack" if fluid else "container stack"
-    body_cls = ' class="moa-app-body"' if app_shell else ""
-    nav_cls = "moa-nav moa-nav--slim" if app_shell else "moa-nav"
+    is_slim = app_shell or slim_nav
+    body_cls = ' class="moa-app-body"' if app_shell else (' class="moa-viewer-body"' if slim_nav else "")
+    nav_cls = "moa-nav moa-nav--slim" if is_slim else "moa-nav"
     footer_html = (
         ""
-        if app_shell
+        if is_slim
         else (
             '<footer class="moa-footer--quiet no-print" role="contentinfo">'
             "<span>MOA-Mini · Mac mini Standalone Edition · Zero-PHI Silver/Gold Ledger</span>"

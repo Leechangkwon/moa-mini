@@ -22,6 +22,7 @@ Read `DESIGN.md` and `harness/specs/04-design-uiux.md` before changing `web/`.
 ## Korean Typography, Alignment & Responsive Layout
 - Local `"Pretendard"` (`-0.045em` body tracking) + `"Condor"` display serif (`-0.06em`), `word-break: keep-all`, `font-variant-numeric: tabular-nums`, and `text-wrap: balance` on multi-line headings.
 - Enforce `min-height: 44px; display: inline-flex; align-items: center;` on interactive controls, `.toolbar > select { width: auto; }`, `white-space: nowrap` on nav items, and `vertical-align: middle` on table cells.
+- **Viewport Chrome Budget & Progressive Disclosure**: Keep combined top bars (`<= 250px` on `390×844` mobile, `<= 180px` on `1440×900` desktop), enforce `flex-wrap: nowrap` on `.moa-nav__actions` and `.wb-app-topbar`, move secondary actions (`대외비 재인증`, `경로`, `고정`, `버전`, `공유`, `다운로드`) into `<details>` overflow popovers, and never duplicate CTAs across stacked toolbars.
 - Verify layouts at `1440px`, `900px`, and `390px` across light, dark, and high-contrast modes plus `@media (prefers-reduced-motion: reduce)`.
 
 ## Accessibility, Contrast & Required UI States
@@ -34,6 +35,8 @@ Read `DESIGN.md` and `harness/specs/04-design-uiux.md` before changing `web/`.
 - **One slide/section = one conclusion sentence** with explicit IBCS metadata (entity, period, metric, unit `KRW`/`USD`/`%`).
 - Keep slides concise (`<= 4` bullets, `>= 30%` open whitespace, `<= 5` data table columns where practical; no nested lists inside table cells).
 - Maintain `@page { size: A4 landscape; margin: 7mm; }` and `@media print` with `break-inside: avoid` on cards, tables, and `.slide-frame`, hiding `.moa-nav` and `.no-print`.
+- For deck-style HTML slides, enforce a `1920x1080` (`16:9`) stage invariant on screen with responsive scaling alongside `@page { size: A4 landscape; margin: 7mm; }` for print.
+- Anti-slop layout check: avoid nested card-in-card boxes, excessive pill badges, or decorative glow; rely on hairline dividers, `>= 30%` whitespace, and clear typographic hierarchy.
 - Use `.slide-frame`, `.slide-accent-bar`, `.card`, `.card-dark`, `.kpi-tile`, `.ir-table`, `.notice-banner`, `.chip`, and `.monogram`.
 
 ## Verification

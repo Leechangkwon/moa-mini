@@ -17,6 +17,7 @@ Load when touching authentication, authorization, file paths, database queries, 
 3. Parameterize all SQL queries; forbid `format!`/f-string SQL, `eval()`, `exec()`, `shell=True`, `os.system()`, and auto-redirects on outbound HTTP.
 4. Normalize file names to NFC and enforce `safe_join(root, rel)` to block `..` and symlink escapes.
 5. Block `L0`/`L1` data from external cloud LLMs; run AI SQL patches only in `READ_ONLY` DuckDB with `enable_external_access=false`.
+6. Verify package names in official registries (prevent Slopsquatting), audit third-party MCP servers/skills before enabling, forbid unofficial OAuth token extraction, and enforce `trust_remote_code=False` + `safetensors` on local model weights.
 
 ## Verification
 Run `python harness/gates/02_security_asvs.py`, `03_phi_leak_gate.py`, and `04_authz_matrix_gate.py`.

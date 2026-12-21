@@ -72,6 +72,19 @@ def main() -> int:
         encoding="utf-8",
         newline="\n",
     )
+    try:
+        from apps.ops.ai_guideline_scorecard import record_ai_telemetry_event
+
+        record_ai_telemetry_event(
+            ROOT,
+            "harness_run",
+            passed=all_passed,
+            gates_passed=scorecard["gates_passed"],
+            gates_total=scorecard["gates_total"],
+            failed_gates=[str(r["gate"]) for r in results if not r.get("passed")],
+        )
+    except Exception:
+        pass
 
     print(f"== MOA-Mini Harness ({scorecard['gates_passed']}/{scorecard['gates_total']} PASS) ==")
     for r in results:

@@ -110,6 +110,7 @@ from apps.market.drive_vault import (
     list_node_revisions,
     list_sibling_drive_nodes,
     load_drive_node_raw_bytes,
+    load_pdf_reader_pages,
     move_drive_nodes,
     purge_trashed_nodes,
     record_drive_node_recent,
@@ -142,9 +143,15 @@ from apps.market.hub import (
     update_dataset_classification,
     upsert_market_category,
 )
+from apps.market.smart_engine import (
+    normalize_workbook_sheet,
+    run_smart_query,
+    save_smart_deliverable,
+)
 from apps.mcp.oauth import create_authorization_code, exchange_code_for_token
 from apps.mcp.server import dispatch_mcp_rpc
 from apps.mcp.tools import MCP_TOOL_SPECS
+from apps.ops.ai_guideline_scorecard import record_ai_telemetry_event
 from apps.reports.builder import (
     build_daily_flash_snapshot,
     build_ir_pack_snapshot,
@@ -726,6 +733,71 @@ class MoaWebApp:
             )
             return self._json(200, {"count": len(ds_items), "datasets": ds_items})
 
+        if path == "/api/smart/query" and norm_method == "POST":
+            mode = str(json_data.get("mode") or "search").strip().lower()
+            try:
+                if mode == "normalize_sheet":
+                    payload = normalize_workbook_sheet(
+                        self.store,
+                        user,
+                        node_id=str(json_data.get("node_id") or ""),
+                        sheet_idx=int(json_data.get("sheet_idx") or 0),
+                    )
+                else:
+                    payload = run_smart_query(
+                        self.store,
+                        self.paths,
+                        user,
+                        str(json_data.get("query") or ""),
+                        limit=int(json_data.get("limit") or 12),
+                    )
+            except KeyError as exc:
+                return self._json(404, {"error": str(exc)})
+            except PermissionError as exc:
+                return self._json(403, {"error": str(exc)})
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)})
+            row_cnt = len((payload.get("base_table") or {}).get("rows") or [])
+            exc_cnt = len(payload.get("excerpts") or [])
+            src_cnt = len(payload.get("sources") or [])
+            record_ai_telemetry_event(
+                self.web_dir.parent,
+                "smart_query",
+                mode=mode,
+                hit=bool(row_cnt + exc_cnt + src_cnt > 0),
+                rows=row_cnt,
+                sources=src_cnt,
+                elapsed_ms=int(payload.get("elapsed_ms") or 0),
+            )
+            return self._json(200, payload)
+
+        if path == "/api/smart/save" and norm_method == "POST":
+            try:
+                result = save_smart_deliverable(
+                    self.store,
+                    self.paths,
+                    user,
+                    save_mode=str(json_data.get("save_mode") or ""),
+                    title=str(json_data.get("title") or ""),
+                    table_obj=json_data.get("table") if isinstance(json_data.get("table"), dict) else None,
+                    briefing_markdown=str(json_data.get("briefing_markdown") or ""),
+                    target_node_id=str(json_data.get("target_node_id") or ""),
+                    parent_id=str(json_data.get("parent_id") or ""),
+                )
+            except KeyError as exc:
+                return self._json(404, {"error": str(exc)})
+            except PermissionError as exc:
+                return self._json(403, {"error": str(exc)})
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)})
+            record_ai_telemetry_event(
+                self.web_dir.parent,
+                "smart_save",
+                save_mode=str(json_data.get("save_mode") or ""),
+                ok=bool(result.get("ok", True)),
+            )
+            return self._json(200, result)
+
         if path == "/market" and norm_method == "GET":
             catalog_ctx = build_market_catalog_context(
                 self.store,
@@ -1089,7 +1161,13 @@ class MoaWebApp:
                     node_banner = "공유 범위 및 열람·편집 권한 설정이 저장되었습니다."
 
                 record_drive_node_recent(self.store, user, node_id)
-                return self._html(
+                is_pdf_node = str(node["node_kind"]) == "pdf"
+                try:
+                    init_pdf_page = max(1, int(qs.get("page", ["1"])[0] or "1"))
+                except ValueError:
+                    init_pdf_page = 1
+                pdf_pages = load_pdf_reader_pages(self.store, self.paths, node_id) if is_pdf_node else None
+                resp = self._html(
                     200,
                     render_drive_file_editor_page(
                         user=user,
@@ -1109,9 +1187,14 @@ class MoaWebApp:
                         departments=list_departments(self.store),
                         sibling_nodes=list_sibling_drive_nodes(self.store, user, node),
                         is_pinned=is_drive_node_pinned(self.store, user.user_id, node_id),
+                        pdf_pages=pdf_pages,
+                        initial_pdf_page=init_pdf_page,
                         banner_message=node_banner,
                     ),
                 )
+                if is_pdf_node:
+                    resp.headers["Content-Security-Policy"] = STRICT_CSP.replace("object-src 'none'", "object-src 'self'")
+                return resp
 
             if len(drv_segs) == 2 and drv_segs[1] == "pin" and norm_method == "POST":
                 node_id = drv_segs[0]
@@ -1381,11 +1464,42 @@ class MoaWebApp:
                 ascii_name = re.sub(r"[^A-Za-z0-9._-]+", "_", fname).strip("_") or f"archive_{node_id}"
                 utf8_quoted = quote(fname)
                 hdrs = _security_headers()
+                hdrs["Accept-Ranges"] = "bytes"
                 if is_inline:
                     hdrs["X-Frame-Options"] = "SAMEORIGIN"
-                    hdrs["Content-Security-Policy"] = STRICT_CSP.replace("frame-ancestors 'none'", "frame-ancestors 'self'")
+                    csp_val = STRICT_CSP.replace("frame-ancestors 'none'", "frame-ancestors 'self'")
+                    if kind_n == "pdf":
+                        csp_val = csp_val.replace("object-src 'none'", "object-src 'self'")
+                        hdrs["Cache-Control"] = "private, max-age=60"
+                    hdrs["Content-Security-Policy"] = csp_val
                 hdrs["Content-Disposition"] = f"{disp}; filename=\"{ascii_name}\"; filename*=UTF-8''{utf8_quoted}"
                 ctype_out = str(node_obj.get("mime_type") or "application/octet-stream")
+                range_hdr = (_get_header(req_headers, "Range") or "").strip()
+                m_rng = re.fullmatch(r"bytes=(\d*)-(\d*)", range_hdr)
+                if m_rng and len(raw_bytes) > 0:
+                    total = len(raw_bytes)
+                    s_raw, e_raw = m_rng.group(1), m_rng.group(2)
+                    if not s_raw and not e_raw:
+                        hdrs["Content-Range"] = f"bytes */{total}"
+                        return WebResponse(416, ctype_out, b"", hdrs)
+                    if not s_raw:
+                        suf = int(e_raw)
+                        if suf <= 0:
+                            hdrs["Content-Range"] = f"bytes */{total}"
+                            return WebResponse(416, ctype_out, b"", hdrs)
+                        start = max(0, total - suf)
+                        end = total - 1
+                    else:
+                        start = int(s_raw)
+                        end = int(e_raw) if e_raw else total - 1
+                    if start >= total or start > end:
+                        hdrs["Content-Range"] = f"bytes */{total}"
+                        return WebResponse(416, ctype_out, b"", hdrs)
+                    end = min(end, total - 1)
+                    chunk = raw_bytes[start : end + 1]
+                    hdrs["Content-Range"] = f"bytes {start}-{end}/{total}"
+                    self.store.log_audit(user.user_id, "drive_raw", "archive_node", node_id, f"allow:{disp}:range", {"kind": kind_n, "start": start, "end": end})
+                    return WebResponse(206, ctype_out, chunk, hdrs)
                 self.store.log_audit(user.user_id, "drive_raw", "archive_node", node_id, f"allow:{disp}", {"kind": kind_n})
                 return WebResponse(200, ctype_out, raw_bytes, hdrs)
 
@@ -3569,7 +3683,7 @@ class MoaWebApp:
 
 def _make_handler(app: MoaWebApp) -> type[BaseHTTPRequestHandler]:
     class RequestHandler(BaseHTTPRequestHandler):
-        def _dispatch(self, method: str) -> None:
+        def _dispatch(self, method: str, *, send_body: bool = True) -> None:
             raw_len = (self.headers.get("Content-Length") or "0").strip()
             try:
                 length = int(raw_len)
@@ -3605,8 +3719,11 @@ def _make_handler(app: MoaWebApp) -> type[BaseHTTPRequestHandler]:
             for k, v in resp.headers.items():
                 self.send_header(k, v)
             self.end_headers()
-            if resp.body:
+            if send_body and resp.body:
                 self.wfile.write(resp.body)
+
+        def do_HEAD(self) -> None:  # noqa: N802
+            self._dispatch("GET", send_body=False)
 
         def do_GET(self) -> None:  # noqa: N802
             upgrade = (self.headers.get("Upgrade") or "").strip().lower()

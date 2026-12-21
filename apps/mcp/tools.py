@@ -8,6 +8,7 @@ from typing import Any
 
 from apps.archive.search import search_archive
 from apps.core.authz import ResourceContext, Role, Sensitivity, UserPrincipal, decide_access
+from apps.core.paths import AppPaths
 from apps.core.phi_gate import scan_text_for_phi
 from apps.db.store import DatabaseStore
 from apps.evolve.engine import list_memories, list_proposals, list_signals, submit_signal
@@ -17,6 +18,7 @@ from apps.market.hub import (
     query_collection_explorer,
     query_structured_explorer,
 )
+from apps.market.smart_engine import run_smart_query
 from apps.reports.builder import compute_dental_kpis, compute_mso_kpis, list_snapshots
 
 _CONTRACTS_DIR = Path(__file__).resolve().parents[2] / "contracts"
@@ -125,6 +127,19 @@ MCP_TOOL_SPECS: list[dict[str, Any]] = [
                 "limit": {"type": "integer", "minimum": 1, "maximum": 100},
             },
             "required": ["dataset_id"],
+        },
+    },
+    {
+        "name": "smart_data_query",
+        "required_scope": "market.read",
+        "description": "Search Drive workbooks/PPTX/PDF/docs and Market datasets, returning normalized tables and excerpts under 3D RBAC.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 25},
+            },
+            "required": ["query"],
         },
     },
 ]
@@ -346,6 +361,13 @@ def call_mcp_tool(
                     "count": len(col["messages"][:limit]),
                     "messages": col["messages"][:limit],
                 }
+
+    elif tool_name == "smart_data_query":
+        q_text = str(args.get("query", "")).strip()
+        if not q_text:
+            raise ValueError("empty_smart_query")
+        limit = max(1, min(int(args.get("limit", 12)), 25))
+        result = run_smart_query(store, AppPaths.from_env(), user, q_text, limit=limit)
 
     else:  # ir_lineage_verify
         snap_id = args.get("snapshot_id")

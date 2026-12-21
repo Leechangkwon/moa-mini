@@ -34,3 +34,8 @@
 - **Core Navigation Focus (<= 4 items)**: Top nav surfaces only `데이터 마켓` (`/market`), `폴더 자료함` (`/market/drive`), `데이터 수집` (`/market/collect`), and `계정 · 권한` (`/users`, `SUPER_ADMIN`/`EXECUTIVE` only). Default authenticated landing route is `/market` (`/` redirects internal users to `/market`; `/dashboard` preserves legacy KPI view). Omit unready `보고서·IR` nav link and floating `.fab-messenger` button.
 - **Unified Profile Popover**: Consolidate theme toggle (`TU 라이트` / `MARTH 다크`), high-contrast toggle, `/account`, `/users` shortcut, and `/logout` into a single right-side `<details class="nav-profile-menu">` popover alongside optional step-up reauth.
 - **5-Tier Button Hierarchy (`8px` `--r-ctl` / `6px` ribbon)**: Separate clickable actions (`.btn--primary` 1 per view/modal, `.btn`, `.btn--quiet`, `.btn--danger` / `.btn--danger-solid`, `.wb-tool-btn`) from non-clickable `.status-meta` indicators.
+
+## 6. Viewport Chrome Budget & Progressive Disclosure
+- **Above-the-Fold Chrome Cap**: Combined top bars (`.moa-nav` + `.wb-app-topbar` + viewer/filter sub-bar) MUST stay `<= 250px` at `390×844` mobile (`<= 180px` at `1440×900` desktop) so primary content starts above the fold.
+- **Single-Line Bar Contract**: `.moa-nav__actions`, `.wb-app-topbar`, and `.tab-bar` use `flex-wrap: nowrap` and MUST NOT wrap into multi-row button walls.
+- **Progressive Disclosure (`⋯` Overflow) & Zero Duplicates**: Visible topbars expose at most 1 primary CTA + 1–2 core controls; secondary actions (`대외비 재인증`, `경로`, `고정`, `버전`, `공유`, `다운로드`) live inside `<details>` popovers (`nav-profile-menu` / `⋯`) and are never duplicated across stacked bars.

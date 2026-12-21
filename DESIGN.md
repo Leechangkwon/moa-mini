@@ -24,8 +24,15 @@ All assets remain **100% local** under `web/assets/` (`font-src 'self'`, strict 
 - **Korean Readability & Metrics**: `word-break: keep-all`, `font-variant-numeric: tabular-nums`, `text-wrap: balance` on multi-line headings, `line-height: 1.55` (body `14px`).
 - **Type Scale**: `11px` eyebrow, `12px` meta, `12.5px` sm/nav, `14px` body, `14.5px` lead, `15px` card title, `20px` KPI, `24px` slide title, `clamp(26px, 3.4vw, 36px)` hero.
 - **Radii Scale**: `4px` (`--r-sm`), `8px` (`--r-ctl`), `12px` (`--r-panel`), `16px` (`--r-card`), `22px` (`--r-slide`), `999px` (`--r-pill`).
-- **Touch Targets & Print**: All interactive controls keep `min-height: 44px; display: inline-flex; align-items: center;`. Executive/IR print decks use `@page { size: A4 landscape; margin: 7mm; }` with `.moa-nav` / `.no-print` hidden.
+- **Touch Targets & Print**: All interactive controls keep `min-height: 44px; display: inline-flex; align-items: center;` (compact utility strips/single-line mobile bars may use `36px–38px` when needed to preserve above-the-fold content). Executive/IR print decks use `@page { size: A4 landscape; margin: 7mm; }` with `.moa-nav` / `.no-print` hidden.
 - **Shared Primitives**: Reuse `.moa-nav`, `.slide-frame`, `.slide-accent-bar`, `.card`, `.card-dark`, `.kpi-tile`, `.ir-table`, `.notice-banner`, `.chip` (`.chip--gold`), `.monogram`, `.moa-footer--quiet`.
+
+## Viewport Chrome Budget & Toolbar Density (Anti-Bloat Contract)
+- **Above-the-Fold Content Budget**: Total top chrome (`.moa-nav` + `.wb-app-topbar` + viewer/filter sub-bar) MUST stay `<= 250px` (`<= 30%` of `844px` height) on `390×844` mobile and `<= 180px` (`<= 20%`) on `1440×900` desktop so primary content starts clearly above the fold (`>= 65%` mobile / `>= 78%` desktop).
+- **Single-Line Bar Rule**: `.moa-nav__actions`, `.wb-app-topbar`, and `.tab-bar` MUST use `flex-wrap: nowrap` (or horizontal scroll strip) and NEVER wrap vertically into multi-row button stacks.
+- **Progressive Disclosure & Overflow Menu (`⋯`)**: Keep at most **1 primary CTA + 1–2 core navigation/mode controls** visible in any topbar; move infrequent step-up auth (`대외비 재인증`), breadcrumbs/paths, pin, version history, share, clone, and export/download items into `<details>` popovers (`nav-profile-menu` / `⋯`).
+- **Zero Stacked Duplicate Actions**: Never duplicate the same CTA (e.g. `원본 열기`, `다운로드`) across `.wb-app-topbar` and a child viewer toolbar.
+- **Responsive Label Compaction**: Collapse verbose account names and secondary prefixes to monogram/compact labels (`[관 ▾]`, `✦ 검색`, `←`) at `<= 760px` with explicit `aria-label`.
 
 ## Do's
 - **Do** use CSS custom properties from `web/assets/tokens.css` (zero raw hex literals in feature JS/CSS except `.moa-qr-wrap`).
