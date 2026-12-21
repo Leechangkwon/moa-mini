@@ -16,4 +16,4 @@
 ## 4. Special Boundaries
 - **JANDI Topic Ceiling**: Output in a shared topic is capped by `min(caller_max_sensitivity, topic_max_sensitivity)`; restricted hits return a link-only notice instead of numbers.
 - **Zero-Leak Retrieval**: SQL `WHERE` filters out unauthorized entities/sensitivities before any vector/FTS/AI context assembly.
-- **Login**: Passkey (WebAuthn) primary for executives/clinicians, Argon2id + single-use TOTP for admins, invite-only registration, 5-strike 10m lockout.
+- **Login**: Current stdlib runtime uses `hashlib.scrypt` (`N=16384, r=8, p=1`) + monotonic single-use TOTP + invite-only registration + 5-strike 10m lockout; Argon2id (`argon2-cffi`) and WebAuthn Passkeys are planned upgrades.

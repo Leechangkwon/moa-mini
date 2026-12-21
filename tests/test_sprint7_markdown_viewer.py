@@ -13,6 +13,7 @@ from apps.db.seed import DEFAULT_DEMO_PASSWORD, DEFAULT_DEMO_SALT, seed_demo_wor
 from apps.db.store import DatabaseStore
 from apps.web.markdown_view import (
     extract_doc_metadata,
+    normalize_notion_markdown,
     plain_markdown_excerpt,
     render_markdown_to_safe_html,
 )
@@ -217,3 +218,36 @@ def test_notion_recursive_columns_tables_toggles_and_archive_detail_route(tmp_pa
     assert '<nav class="md-toc' in html
     assert "[REDACTED_PHI]" in html
     assert scan_text_for_phi(html) == []
+
+
+def test_notion_mcp_xml_html_table_citation_and_callout_normalization() -> None:
+    raw_notion_mcp = (
+        '<callout icon="📌">**회의록 원칙**\n'
+        "- 어조·용어 통일\n"
+        "- 핵심 의사결정 위주 기록</callout>\n"
+        "## 1. IR 자료 진행 현황\n"
+        "- 매출 데이터 검증 완료 [^https://app.notion.com/p/4377d303520580c1adcddf34e3bee4b9?t=12]\n\n"
+        '- [x] \\[ZERONATE\\] 원가 구조 검토 (<date start="2026-12-15"/>)\n\n'
+        "- [ ] 기공료\\_정산 반영\n"
+        "<table><tr><td><b>구분</b></td><td><b>상태</b></td></tr>"
+        "<tr><td>시리즈A IR</td><td>진행 중<br/>검토</td></tr></table>\n"
+        '<toggle>참고 산식\n\t공헌이익 = 매출 - 직접원가</toggle>\n'
+        "<script>alert(9)</script>"
+    )
+    norm = normalize_notion_markdown(raw_notion_mcp)
+    assert "[^https://" not in norm
+    assert "[토글] 회의록 작성 원칙 (기본 접힘)" in norm
+
+    rendered = render_markdown_to_safe_html(norm)
+    html_out = rendered["html"]
+    assert rendered["todo_total"] == 2
+    assert rendered["todo_done"] == 1
+    assert rendered["reading_minutes"] >= 1
+    assert '<table class="ir-table md-table">' in html_out
+    assert "시리즈A IR" in html_out
+    assert "[ZERONATE] 원가 구조 검토 (2026-12-15)" in html_out
+    assert "기공료_정산 반영" in html_out
+    assert '<details class="md-toggle">' in html_out
+    assert "<script>" not in html_out.lower()
+    assert "&lt;script&gt;alert(9)&lt;/script&gt;" in html_out
+

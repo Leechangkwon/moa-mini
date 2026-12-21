@@ -6,6 +6,8 @@
     <string>com.zeronate.moamini.server</string>
     <key>ProgramArguments</key>
     <array>
+        <string>/bin/bash</string>
+        <string>/opt/moa-mini/deploy/macmini/run-with-env.sh</string>
         <string>/opt/moa-mini/.venv/bin/python</string>
         <string>-m</string>
         <string>apps.web.server</string>

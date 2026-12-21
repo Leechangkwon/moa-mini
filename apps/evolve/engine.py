@@ -89,10 +89,19 @@ def create_and_evaluate_proposal(
     html_output: str,
     breaker: CircuitBreaker,
     proposal_id: str | None = None,
+    max_proposals_per_day: int = 20,
 ) -> dict[str, Any]:
-    """Run 5-Gate Shadow Eval on a candidate SQL/report proposal under CircuitBreaker."""
+    """Run 5-Gate Shadow Eval on a candidate SQL/report proposal under CircuitBreaker & daily cap."""
     prop_id = proposal_id or f"prop_{uuid.uuid4().hex[:12]}"
     created_at = utc_iso()
+    day_prefix = created_at[:10] + "%"
+    with store.connection() as conn:
+        cnt_row = conn.execute(
+            "SELECT COUNT(*) AS cnt FROM evolve_proposals WHERE created_at LIKE :day_prefix",
+            {"day_prefix": day_prefix},
+        ).fetchone()
+    if cnt_row and int(cnt_row["cnt"]) >= max_proposals_per_day:
+        raise ValueError(f"daily_proposal_cap_reached:{max_proposals_per_day}")
 
     if breaker.is_open(signal_id):
         strikes = breaker.strikes.get(signal_id, breaker.max_strikes)
@@ -228,9 +237,14 @@ def decide_proposal(
     note_clean = decision_note.strip() or ("Approved via HITL console" if approve else "Rejected via HITL console")
     mem_id = f"mem_{uuid.uuid4().hex[:12]}"
 
+    status_guard = (
+        "status = 'pending_hitl'"
+        if approve
+        else "status IN ('pending_hitl', 'failed_eval', 'circuit_open')"
+    )
     upd_prop = (
         "UPDATE evolve_proposals SET status = :status, decision_note = :note, "
-        "decided_by = :uid, decided_at = :decided_at WHERE id = :id"
+        f"decided_by = :uid, decided_at = :decided_at WHERE id = :id AND {status_guard}"
     )
     upd_sig = "UPDATE evolve_signals SET status = :status WHERE id = :signal_id"
     ins_mem = (
@@ -238,8 +252,8 @@ def decide_proposal(
         "VALUES (:id, :mtype, :domain, :key, :content, :prop_id, :created_at)"
     )
 
-    with store.connection() as conn:
-        conn.execute(
+    with store.write_connection() as conn:
+        cur = conn.execute(
             upd_prop,
             {
                 "status": new_status,
@@ -249,6 +263,8 @@ def decide_proposal(
                 "id": proposal_id,
             },
         )
+        if cur.rowcount != 1:
+            return (False, "deny:proposal_not_pending")
         conn.execute(upd_sig, {"status": new_status, "signal_id": prop["signal_id"]})
         conn.execute(
             ins_mem,

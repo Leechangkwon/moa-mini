@@ -88,7 +88,7 @@ def generate_dd_evidence_package(
             "# MOA-Mini Investor Technical & Security Due Diligence Package",
             "",
             f"- **Generated At (UTC)**: `{utc_iso()}`",
-            f"- **Platform**: `MOA-Mini` (Mac mini Standalone Edition for Zeronate)",
+            "- **Platform**: `MOA-Mini` (Mac mini Standalone Edition for Zeronate)",
             f"- **Harness Status**: `{scorecard.get('gates_passed', 0)}/{scorecard.get('gates_total', 0)} PASS` (`overall_passed={scorecard.get('overall_passed', False)}`)",
             f"- **Standards Matrix**: `{len(guidance_rows)}` adopted/policy rules across Modern Web Guidance, OWASP ASVS L2, OWASP LLM Top 10, ODCS, OpenLineage, IBCS, and UI/UX",
             f"- **Audit Hash Chain**: `valid={audit_status['valid']}` (`{audit_status['count']}` immutable SHA-256 linked records)",
@@ -136,8 +136,9 @@ def generate_dd_evidence_package(
             "# MOA-Mini Open-Source License & SBOM Report",
             "",
             f"- **Generated At (UTC)**: `{utc_iso()}`",
-            f"- **Source Manifest**: `pyproject.toml`",
-            f"- **AGPL / GPL Hard-Copyleft Count**: `{agpl_gpl_hits}` (Commercial & Investor DD Safe)",
+            "- **Source Manifest**: `pyproject.toml`",
+            f"- **AGPL / GPL Hard-Copyleft Count**: `{agpl_gpl_hits}` "
+            + ("(Commercial & Investor DD Safe)" if agpl_gpl_hits == 0 else "(REVIEW REQUIRED)"),
             "",
             "| Package | Group | Requirement | License | DD Risk Tier |",
             "| --- | --- | --- | --- | --- |",
@@ -153,8 +154,8 @@ def generate_dd_evidence_package(
 
     dd_path = output_dir / "INVESTOR-DD-SECURITY.md"
     lic_path = output_dir / "LICENSES.md"
-    dd_path.write_text(dd_md, encoding="utf-8")
-    lic_path.write_text(lic_md, encoding="utf-8")
+    dd_path.write_text(dd_md, encoding="utf-8", newline="\n")
+    lic_path.write_text(lic_md, encoding="utf-8", newline="\n")
 
     store.log_audit(
         "system_ops",

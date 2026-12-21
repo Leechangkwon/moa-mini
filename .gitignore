@@ -4,8 +4,17 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 *.db
+*.db-wal
+*.db-shm
 *.sqlite
 *.duckdb
+*.session
+*.pem
+*.key
+*.p12
+.otp_pepper
+moa-seed-bundle.json
 .env
 data/
+docs/backup-*/
 harness/reports/last-*.json

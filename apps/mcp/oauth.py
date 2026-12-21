@@ -20,6 +20,7 @@ VALID_MCP_SCOPES: frozenset[str] = frozenset(
         "evolve.read",
         "evolve.write",
         "ir.read",
+        "market.read",
     }
 )
 AUTH_CODE_TTL_MINUTES = 5

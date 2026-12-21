@@ -17,13 +17,21 @@ for phi_dir in "$DATA_ROOT/archive/bronze" "$DATA_ROOT/archive/phi-vault"; do
 done
 
 if command -v restic >/dev/null 2>&1; then
-  if [[ -z "${RESTIC_PASSWORD_FILE:-}" ]]; then
-    echo "WARN: RESTIC_PASSWORD_FILE not set; skipping remote restic snapshot" >&2
-    exit 0
+  if [[ -z "${RESTIC_PASSWORD_FILE:-}" || ! -r "${RESTIC_PASSWORD_FILE}" ]]; then
+    echo "ERROR: RESTIC_PASSWORD_FILE is missing or unreadable; refusing to skip encrypted backup" >&2
+    exit 1
   fi
-  restic -r "$RESTIC_REPO" backup "$DATA_ROOT" --exclude "$DATA_ROOT/logs"
+  restic -r "$RESTIC_REPO" backup "$DATA_ROOT/backups" "$DATA_ROOT/archive" \
+    --exclude "*.db-wal" \
+    --exclude "*.db-shm" \
+    --exclude "$DATA_ROOT/logs"
   restic -r "$RESTIC_REPO" forget --keep-daily 14 --keep-weekly 8 --keep-monthly 12 --prune
   restic -r "$RESTIC_REPO" check --read-data-subset=10%
 else
-  echo "INFO: restic not installed; local SQLite verified backup completed via apps.ops.backup"
+  if [[ "${MOA_DEV_LOCALHOST:-0}" == "1" ]]; then
+    echo "INFO: restic not installed in dev mode; local SQLite backup via apps.ops.backup"
+  else
+    echo "ERROR: restic is required in production mode" >&2
+    exit 1
+  fi
 fi

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 
 from apps.archive.search import search_archive
@@ -10,7 +11,15 @@ from apps.core.authz import ResourceContext, Role, Sensitivity, UserPrincipal, d
 from apps.core.phi_gate import scan_text_for_phi
 from apps.db.store import DatabaseStore
 from apps.evolve.engine import list_memories, list_proposals, list_signals, submit_signal
+from apps.market.hub import (
+    get_market_dataset,
+    list_accessible_datasets,
+    query_collection_explorer,
+    query_structured_explorer,
+)
 from apps.reports.builder import compute_dental_kpis, compute_mso_kpis, list_snapshots
+
+_CONTRACTS_DIR = Path(__file__).resolve().parents[2] / "contracts"
 
 _INTERNAL_ROLES = {
     Role.SUPER_ADMIN,
@@ -87,6 +96,35 @@ MCP_TOOL_SPECS: list[dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {"snapshot_id": {"type": "string"}},
+        },
+    },
+    {
+        "name": "market_datasets_list",
+        "required_scope": "market.read",
+        "description": "List Self-Service Data Market datasets accessible under the caller's 3D RBAC and active grants.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "kind": {"type": "string"},
+                "domain": {"type": "string"},
+                "query": {"type": "string"},
+            },
+        },
+    },
+    {
+        "name": "market_dataset_query",
+        "required_scope": "market.read",
+        "description": "Query rows, summary KPIs, wiki docs, or chat decisions from an authorized Data Market dataset.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "dataset_id": {"type": "string"},
+                "entity_id": {"type": "string"},
+                "query": {"type": "string"},
+                "only_decisions": {"type": "boolean"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+            },
+            "required": ["dataset_id"],
         },
     },
 ]
@@ -251,6 +289,63 @@ def call_mcp_tool(
             "proposals": list_proposals(store)[:15],
             "memories": list_memories(store)[:20],
         }
+
+    elif tool_name == "market_datasets_list":
+        ds_items = list_accessible_datasets(
+            store,
+            user,
+            kind_filter=str(args.get("kind", "all")),
+            domain_filter=str(args.get("domain", "all")),
+            query=str(args.get("query", "")),
+        )
+        result = {"count": len(ds_items), "datasets": ds_items}
+
+    elif tool_name == "market_dataset_query":
+        ds_id = str(args.get("dataset_id", "")).strip()
+        if not ds_id:
+            raise ValueError("missing_dataset_id")
+        ds = get_market_dataset(store, ds_id)
+        if ds is None:
+            raise ValueError(f"dataset_not_found:{ds_id}")
+        limit = max(1, min(int(args.get("limit", 25)), 100))
+        if str(ds["dataset_kind"]) == "structured_table":
+            exp = query_structured_explorer(
+                store,
+                user,
+                ds_id,
+                contracts_dir=_CONTRACTS_DIR,
+                entity_id=str(args.get("entity_id", "")),
+                query=str(args.get("query", "")),
+                per_page=25 if limit <= 25 else (50 if limit <= 50 else 100),
+            )
+            result = {
+                "dataset_id": ds_id,
+                "dataset_kind": ds["dataset_kind"],
+                "summary_kpis": exp["summary_kpis"],
+                "rows": exp["rows"][:limit],
+            }
+        else:
+            col = query_collection_explorer(
+                store,
+                user,
+                ds_id,
+                query=str(args.get("query", "")),
+                only_decisions=bool(args.get("only_decisions", False)),
+            )
+            if str(ds["dataset_kind"]) == "wiki_collection":
+                result = {
+                    "dataset_id": ds_id,
+                    "dataset_kind": ds["dataset_kind"],
+                    "count": len(col["items"][:limit]),
+                    "items": col["items"][:limit],
+                }
+            else:
+                result = {
+                    "dataset_id": ds_id,
+                    "dataset_kind": ds["dataset_kind"],
+                    "count": len(col["messages"][:limit]),
+                    "messages": col["messages"][:limit],
+                }
 
     else:  # ir_lineage_verify
         snap_id = args.get("snapshot_id")

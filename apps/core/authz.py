@@ -202,9 +202,13 @@ def decide_jandi_topic_output(
     return AuthzDecision(True, "allow:jandi_topic_output")
 
 
-def build_visible_where_clause(user: UserPrincipal) -> tuple[str, dict[str, object]]:
+def build_visible_where_clause(
+    user: UserPrincipal,
+    now: datetime | None = None,
+) -> tuple[str, dict[str, object]]:
     """Build a strictly parameterized SQL predicate excluding L0_BRONZE_PHI and out-of-scope rows."""
-    if not user.is_active:
+    current_time = now or datetime.now(timezone.utc)
+    if not user.is_active or _is_expired(user, current_time):
         return ("1 = 0", {})
 
     base_exclude = "sensitivity <> :bronze_phi"
@@ -257,7 +261,27 @@ def build_visible_where_clause(user: UserPrincipal) -> tuple[str, dict[str, obje
     if user.role == Role.HQ_MANAGER and "*" in user.allowed_entities:
         l2_clause = "sensitivity = :l2_entity"
 
+    if user.role in (Role.HQ_MANAGER, Role.STAFF):
+        domain_list = sorted(user.allowed_domains)
+        if "*" not in user.allowed_domains:
+            if not domain_list:
+                l2_clause = f"({l2_clause} AND domain IS NULL)"
+            else:
+                dom_placeholders: list[str] = []
+                for idx, dom in enumerate(domain_list):
+                    dkey = f"dom_{idx}"
+                    params[dkey] = dom
+                    dom_placeholders.append(f":{dkey}")
+                dom_in = ", ".join(dom_placeholders)
+                l2_clause = f"({l2_clause} AND (domain IS NULL OR domain IN ({dom_in})))"
+
     if user.role == Role.HQ_MANAGER:
+        if "confidential" in user.allowed_domains and user.reauth_fresh:
+            params["l1_conf"] = Sensitivity.L1_CONFIDENTIAL.value
+            return (
+                f"{base_exclude} AND (sensitivity IN (:l1_conf, :l3_internal, :l4_ir) OR {l2_clause})",
+                params,
+            )
         return (
             f"{base_exclude} AND (sensitivity IN (:l3_internal, :l4_ir) OR {l2_clause})",
             params,

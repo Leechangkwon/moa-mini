@@ -8,7 +8,6 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 import pytest
-
 from apps.archive.search import search_archive
 from apps.connectors.base import validate_official_url
 from apps.connectors.daou import (

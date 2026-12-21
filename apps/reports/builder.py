@@ -36,6 +36,10 @@ _IR_LABELS: dict[str, dict[str, str]] = {
         "lineage": "원천 데이터 계보 해시 (SHA-256)",
         "locked_badge": "확정 잠금 (Locked IR)",
         "draft_badge": "내부 검토 중 (Unlocked)",
+        "chart_traj": "단일 기간 매출 · EBITDA 비교",
+        "chart_pl": "MSO 손익 · 현금 구조",
+        "global_clinics": "글로벌 거점 (KR + JP)",
+        "none": "없음",
     },
     "en": {
         "eyebrow": "ZERONATE · TU INVESTOR DATA ROOM",
@@ -53,6 +57,10 @@ _IR_LABELS: dict[str, dict[str, str]] = {
         "lineage": "Source Lineage Hashes (SHA-256)",
         "locked_badge": "Immutable Lock (Published IR)",
         "draft_badge": "Internal Review (Unlocked)",
+        "chart_traj": "Single-Period Revenue vs EBITDA (AC)",
+        "chart_pl": "Unit P&L & Liquidity",
+        "global_clinics": "Global Clinics (KR + JP)",
+        "none": "none",
     },
     "ja": {
         "eyebrow": "ZERONATE · TU 投資家データルーム",
@@ -70,6 +78,10 @@ _IR_LABELS: dict[str, dict[str, str]] = {
         "lineage": "ソース系譜ハッシュ (SHA-256)",
         "locked_badge": "確定ロック済 (Published IR)",
         "draft_badge": "社内レビュー中 (Unlocked)",
+        "chart_traj": "単一期間 売上高・EBITDA 比較 (AC)",
+        "chart_pl": "ユニット損益・現預金構造",
+        "global_clinics": "グローバル拠点 (KR + JP)",
+        "none": "なし",
     },
 }
 
@@ -116,13 +128,13 @@ def compute_dental_kpis(store: DatabaseStore, entity_id: str | None = None) -> d
     by_provider: dict[str, dict[str, Any]] = {}
 
     for r in rows:
-        net = float(r["total_amount"]) - float(r["refund_amount"])
-        usd = float(r["amount_reporting_usd"])
+        net = _safe_num(float(r["total_amount"]) - float(r["refund_amount"]))
+        usd = _safe_num(float(r["amount_reporting_usd"]))
         total_net_local += net
         total_usd += usd
-        total_cov += float(r["covered_amount"])
-        total_non_cov += float(r["non_covered_amount"])
-        total_gross += float(r["total_amount"])
+        total_cov += _safe_num(float(r["covered_amount"]))
+        total_non_cov += _safe_num(float(r["non_covered_amount"]))
+        total_gross += _safe_num(float(r["total_amount"]))
         patients.add(str(r["patient_token"]))
         hashes.add(str(r["_lineage_sha256"]))
         prov = str(r["provider_code"])
@@ -202,7 +214,8 @@ def _persist_snapshot(store: DatabaseStore, snapshot: dict[str, Any]) -> None:
         "is_locked = excluded.is_locked, "
         "is_ir_published = excluded.is_ir_published, "
         "locked_at = excluded.locked_at, "
-        "locked_by = excluded.locked_by"
+        "locked_by = excluded.locked_by "
+        "WHERE report_snapshots.is_locked = 0"
     )
     with store.connection() as conn:
         conn.execute(
@@ -234,7 +247,7 @@ def build_daily_flash_snapshot(
     entity_id: str = "KR_TU_GANGNAM",
     version: int = 1,
 ) -> dict[str, Any]:
-    """Generate and persist 2-slide Daily Flash snapshot matching visual-ir-v3 + IBCS rules."""
+    """Generate and persist Daily Flash snapshot aligned with ZERONATE TU & MARTH v1.9 + IBCS."""
     kpis = compute_dental_kpis(store, entity_id=entity_id)
     prov_rows = []
     for item in kpis["provider_breakdown"]:
@@ -254,11 +267,12 @@ def build_daily_flash_snapshot(
 
     html_snapshot = (
         f"<section class=\"slide-frame\" data-ibcs-period=\"{html.escape(period, quote=True)}\" "
-        f"data-ibcs-unit=\"KRW / USD\" data-ibcs-variance=\"+8.4%\">"
+        f"data-ibcs-entity=\"{html.escape(entity_id, quote=True)}\" "
+        f"data-ibcs-unit=\"KRW / USD\" data-ibcs-variance=\"N/A (single-period actual)\">"
         "<div class=\"slide-accent-bar\"></div>"
         "<div class=\"slide-header\">"
         "<div>"
-        "<div class=\"eyebrow\">CLINIC DAILY FLASH · ZERO-PHI SILVER LEDGER</div>"
+        "<div class=\"eyebrow\">SLIDE 1/2 · CLINIC DAILY FLASH · ZERO-PHI SILVER LEDGER</div>"
         f"<h2 class=\"slide-title\">{html.escape(title)}</h2>"
         "<p class=\"slide-lead\">가명화(patient_token) 기반 수납·진료실 원장 집계 (원본 환자 개인정보 분리 완료)</p>"
         "</div>"
@@ -274,12 +288,22 @@ def build_daily_flash_snapshot(
         f"<div class=\"card\"><h3 class=\"card__title\">의료진별 순매출 분포</h3>{provider_svg}</div>"
         f"<div class=\"card\"><h3 class=\"card__title\">비급여 대 급여 매출 구성</h3>{mix_svg}</div>"
         "</div>"
-        "<div class=\"card\">"
-        "<h3 class=\"card__title\">의료진별 순매출 기여 현황</h3>"
-        "<table class=\"ir-table\"><thead><tr>"
-        "<th>의료진 코드</th><th class=\"num\">수납건</th><th class=\"num\">순매출 (KRW)</th><th class=\"num\">USD 환산</th>"
-        f"</tr></thead><tbody>{table_body}</tbody></table>"
+        "</section>"
+        f"<section class=\"slide-frame\" data-ibcs-period=\"{html.escape(period, quote=True)}\" "
+        f"data-ibcs-entity=\"{html.escape(entity_id, quote=True)}\" "
+        "data-ibcs-unit=\"KRW / USD\" data-ibcs-variance=\"N/A (single-period actual)\">"
+        "<div class=\"slide-accent-bar\"></div>"
+        "<div class=\"slide-header\">"
+        "<div>"
+        "<div class=\"eyebrow\">SLIDE 2/2 · PROVIDER CONTRIBUTION DETAIL</div>"
+        "<h2 class=\"slide-title\">의료진별 순매출 기여 상세 (AC)</h2>"
+        "<p class=\"slide-lead\">수납 영수증 건수·원화 순매출·달러 환산 기준의 결정론적 집계 결과입니다.</p>"
         "</div>"
+        f"<span class=\"slide-badge\">{html.escape(period)} · 상세 표</span>"
+        "</div>"
+        "<div class=\"table-wrap\"><table class=\"ir-table\"><thead><tr>"
+        "<th>의료진 코드</th><th class=\"num\">수납건</th><th class=\"num\">순매출 (KRW)</th><th class=\"num\">USD 환산</th>"
+        f"</tr></thead><tbody>{table_body}</tbody></table></div>"
         "</section>"
     )
     if scan_text_for_phi(html_snapshot):
@@ -319,15 +343,15 @@ def build_monthly_board_snapshot(
     all_hashes = sorted(set(mso["lineage_hashes"] + dental_all["lineage_hashes"]))
 
     mso_pl_svg = render_mso_pl_svg(mso)
-    traj_svg = render_growth_trajectory_svg(mso["revenue_krw"], mso["ebitda_krw"])
+    traj_svg = render_growth_trajectory_svg(mso["revenue_krw"], mso["ebitda_krw"], fx_rate=USD_KRW_RATE)
 
     html_snapshot = (
         f"<section class=\"slide-frame\" data-ibcs-period=\"{html.escape(period, quote=True)}\" "
-        "data-ibcs-unit=\"KRW / %\" data-ibcs-variance=\"+12.1%\">"
+        "data-ibcs-entity=\"KR_MSO_HQ\" data-ibcs-unit=\"KRW / %\" data-ibcs-variance=\"N/A (single-period actual)\">"
         "<div class=\"slide-accent-bar\"></div>"
         "<div class=\"slide-header\">"
         "<div>"
-        "<div class=\"eyebrow\">EXECUTIVE MONTHLY BOARD PACK · MSO + CLINIC CONSOLIDATED</div>"
+        "<div class=\"eyebrow\">SLIDE 1/4 · EXECUTIVE SUMMARY · MSO + CLINIC CONSOLIDATED</div>"
         f"<h2 class=\"slide-title\">{html.escape(title)}</h2>"
         "<p class=\"slide-lead\">본사 MSO 손익과 국내·해외 거점 진료 수납을 단일 기준원장으로 연결 집계합니다.</p>"
         "</div>"
@@ -339,16 +363,45 @@ def build_monthly_board_snapshot(
         f"<div class=\"kpi-tile\"><div class=\"kpi-tile__label\">매출총이익률</div><div class=\"kpi-tile__value\">{mso['gross_margin_pct']:.1f}%</div></div>"
         f"<div class=\"kpi-tile\"><div class=\"kpi-tile__label\">현금 잔고</div><div class=\"kpi-tile__value\">{html.escape(_format_currency(mso['cash_balance_krw'], 'KRW'))}</div></div>"
         "</div>"
-        "<div class=\"grid-2\">"
-        f"<div class=\"card\"><h3 class=\"card__title\">MSO 손익 · 현금 구조</h3>{mso_pl_svg}</div>"
-        f"<div class=\"card\"><h3 class=\"card__title\">최근 6기간 매출 · EBITDA 추이</h3>{traj_svg}</div>"
-        "</div>"
         "<div class=\"card-dark\">"
-        "<div class=\"eyebrow\">EXECUTIVE SUMMARY</div>"
-        f"<p>글로벌 거점(KR + JP) 진료 합산 순매출 {_format_currency(dental_all['net_revenue_krw'], 'KRW')} "
+        "<div class=\"eyebrow\">EXECUTIVE CONCLUSION</div>"
+        f"<p>글로벌 거점(KR + JP) 합산 진료 순매출 {_format_currency(dental_all['net_revenue_krw'], 'KRW')} "
         f"(USD {_format_currency(dental_all['net_revenue_krw'], 'USD', dental_all['net_revenue_usd'])}) · "
         f"30일+ 연체 MSO 미수금 {_format_currency(mso['ar_overdue_30d_krw'], 'KRW')}</p>"
         "</div>"
+        "</section>"
+        f"<section class=\"slide-frame\" data-ibcs-period=\"{html.escape(period, quote=True)}\" "
+        "data-ibcs-entity=\"KR_MSO_HQ\" data-ibcs-unit=\"KRW\" data-ibcs-variance=\"N/A (single-period actual)\">"
+        "<div class=\"slide-accent-bar\"></div>"
+        "<div class=\"slide-header\"><div>"
+        "<div class=\"eyebrow\">SLIDE 2/4 · MSO P&amp;L &amp; LIQUIDITY</div>"
+        "<h2 class=\"slide-title\">MSO 손익 · 현금 구조 (AC)</h2>"
+        "</div></div>"
+        f"{mso_pl_svg}"
+        "</section>"
+        f"<section class=\"slide-frame\" data-ibcs-period=\"{html.escape(period, quote=True)}\" "
+        "data-ibcs-entity=\"KR_MSO_HQ\" data-ibcs-unit=\"KRW / %\" data-ibcs-variance=\"N/A (single-period actual)\">"
+        "<div class=\"slide-accent-bar\"></div>"
+        "<div class=\"slide-header\"><div>"
+        "<div class=\"eyebrow\">SLIDE 3/4 · REVENUE &amp; EBITDA ACTUAL</div>"
+        "<h2 class=\"slide-title\">단일 기간 매출 대비 EBITDA 수익성</h2>"
+        "</div></div>"
+        f"{traj_svg}"
+        "</section>"
+        f"<section class=\"slide-frame\" data-ibcs-period=\"{html.escape(period, quote=True)}\" "
+        "data-ibcs-entity=\"KR_JP_CONSOLIDATED\" data-ibcs-unit=\"KRW / USD\" data-ibcs-variance=\"N/A (single-period actual)\">"
+        "<div class=\"slide-accent-bar\"></div>"
+        "<div class=\"slide-header\"><div>"
+        "<div class=\"eyebrow\">SLIDE 4/4 · GLOBAL CLINICS CONSOLIDATED</div>"
+        "<h2 class=\"slide-title\">글로벌 거점(KR + JP) 진료 수납 요약</h2>"
+        "</div></div>"
+        "<div class=\"table-wrap\"><table class=\"ir-table\"><thead><tr>"
+        "<th>지표</th><th class=\"num\">실적</th></tr></thead><tbody>"
+        f"<tr><td>진료 순매출 (KRW)</td><td class=\"num\">{html.escape(_format_currency(dental_all['net_revenue_krw'], 'KRW'))}</td></tr>"
+        f"<tr><td>진료 순매출 (USD)</td><td class=\"num\">{html.escape(_format_currency(dental_all['net_revenue_krw'], 'USD', dental_all['net_revenue_usd']))}</td></tr>"
+        f"<tr><td>비급여 매출 비중</td><td class=\"num\">{dental_all['non_covered_ratio']:.1f}%</td></tr>"
+        f"<tr><td>가명화 고유 환자</td><td class=\"num\">{int(dental_all['unique_patients']):,}명</td></tr>"
+        "</tbody></table></div>"
         "</section>"
     )
     if scan_text_for_phi(html_snapshot):
@@ -404,14 +457,17 @@ def build_ir_pack_snapshot(
     hash_chips = "".join(
         f"<span class=\"chip chip--gold\">{html.escape(h[:16])}</span> "
         for h in all_hashes[:6]
-    ) or "<span class=\"chip\">none</span>"
+    ) or f"<span class=\"chip\">{html.escape(lbl['none'])}</span>"
 
-    ir_traj_svg = render_growth_trajectory_svg(mso["revenue_krw"], mso["ebitda_krw"], currency=norm_curr)
-    ir_pl_svg = render_mso_pl_svg(mso)
+    ir_traj_svg = render_growth_trajectory_svg(
+        mso["revenue_krw"], mso["ebitda_krw"], currency=norm_curr, fx_rate=USD_KRW_RATE, lang=norm_lang
+    )
+    ir_pl_svg = render_mso_pl_svg(mso, lang=norm_lang, currency=norm_curr, fx_rate=USD_KRW_RATE)
 
     html_snapshot = (
         f"<section class=\"slide-frame\" data-ibcs-period=\"{html.escape(period, quote=True)}\" "
-        f"data-ibcs-unit=\"{html.escape(norm_curr, quote=True)}\" data-ibcs-variance=\"+14.8%\">"
+        "data-ibcs-entity=\"KR_JP_CONSOLIDATED\" "
+        f"data-ibcs-unit=\"{html.escape(norm_curr, quote=True)}\" data-ibcs-variance=\"N/A (single-period actual)\">"
         "<div class=\"slide-accent-bar\"></div>"
         "<div class=\"slide-header\">"
         "<div>"
@@ -428,16 +484,16 @@ def build_ir_pack_snapshot(
         f"<div class=\"kpi-tile\"><div class=\"kpi-tile__label\">{html.escape(lbl['cash'])}</div><div class=\"kpi-tile__value\">{html.escape(cash_str)}</div></div>"
         "</div>"
         "<div class=\"grid-2\">"
-        f"<div class=\"card\"><h3 class=\"card__title\">Growth Trajectory</h3>{ir_traj_svg}</div>"
-        f"<div class=\"card\"><h3 class=\"card__title\">Unit P&amp;L &amp; Liquidity</h3>{ir_pl_svg}</div>"
+        f"<div class=\"card\"><h3 class=\"card__title\">{html.escape(lbl['chart_traj'])}</h3>{ir_traj_svg}</div>"
+        f"<div class=\"card\"><h3 class=\"card__title\">{html.escape(lbl['chart_pl'])}</h3>{ir_pl_svg}</div>"
         "</div>"
-        "<table class=\"ir-table\"><thead><tr>"
+        "<div class=\"table-wrap\"><table class=\"ir-table\"><thead><tr>"
         f"<th>{html.escape(lbl['entity_col'])}</th><th>{html.escape(lbl['metric_col'])}</th><th class=\"num\">{html.escape(lbl['value_col'])}</th>"
         "</tr></thead><tbody>"
-        f"<tr class=\"em-row\"><td>Global Clinics (KR + JP)</td><td>{html.escape(lbl['revenue'])}</td><td class=\"num\">{html.escape(clinic_rev_str)}</td></tr>"
-        f"<tr><td>Global Clinics (KR + JP)</td><td>{html.escape(lbl['patients'])}</td><td class=\"num\">{int(dental_all['unique_patients']):,}</td></tr>"
-        f"<tr><td>Global Clinics (KR + JP)</td><td>{html.escape(lbl['non_cov'])}</td><td class=\"num\">{dental_all['non_covered_ratio']:.1f}%</td></tr>"
-        "</tbody></table>"
+        f"<tr class=\"em-row\"><td>{html.escape(lbl['global_clinics'])}</td><td>{html.escape(lbl['revenue'])}</td><td class=\"num\">{html.escape(clinic_rev_str)}</td></tr>"
+        f"<tr><td>{html.escape(lbl['global_clinics'])}</td><td>{html.escape(lbl['patients'])}</td><td class=\"num\">{int(dental_all['unique_patients']):,}</td></tr>"
+        f"<tr><td>{html.escape(lbl['global_clinics'])}</td><td>{html.escape(lbl['non_cov'])}</td><td class=\"num\">{dental_all['non_covered_ratio']:.1f}%</td></tr>"
+        "</tbody></table></div>"
         "<details class=\"tech-details\">"
         f"<summary>{html.escape(lbl['lineage'])} ({len(all_hashes)} verified sources)</summary>"
         f"<div class=\"row\">{hash_chips}</div>"
@@ -529,11 +585,18 @@ def lock_ir_snapshot(
     sql = (
         "UPDATE report_snapshots SET is_locked = 1, is_ir_published = 1, "
         "locked_at = :locked_at, locked_by = :locked_by "
-        "WHERE id = :id"
+        "WHERE id = :id AND is_locked = 0"
     )
-    with store.connection() as conn:
+    with store.write_connection() as conn:
         cur = conn.execute(sql, {"locked_at": now_iso, "locked_by": user.user_id, "id": snapshot_id})
         if cur.rowcount == 0:
-            return (False, "error:snapshot_not_found")
-    store.log_audit(user.user_id, "snapshot_lock", "report_snapshot", snapshot_id, "allow:snapshot_lock")
+            exists = conn.execute(
+                "SELECT is_locked FROM report_snapshots WHERE id = :id",
+                {"id": snapshot_id},
+            ).fetchone()
+            if exists is None:
+                return (False, "error:snapshot_not_found")
+            store._insert_audit(conn, user.user_id, "snapshot_lock", "report_snapshot", snapshot_id, "deny:already_locked", {})
+            return (False, "deny:already_locked")
+        store._insert_audit(conn, user.user_id, "snapshot_lock", "report_snapshot", snapshot_id, "allow:snapshot_lock", {})
     return (True, "allow:snapshot_lock")

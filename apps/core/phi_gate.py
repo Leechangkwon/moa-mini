@@ -17,6 +17,12 @@ DEFAULT_DROP_COLUMNS: frozenset[str] = frozenset(
         "birth_date",
         "diagnosis_name",
         "bank_account",
+        "address",
+        "passport",
+        "license_no",
+        "ssn",
+        "dob",
+        "card_no",
         "환자명",
         "성명",
         "주민번호",
@@ -28,6 +34,9 @@ DEFAULT_DROP_COLUMNS: frozenset[str] = frozenset(
         "생년월일",
         "진단명",
         "계좌번호",
+        "주소",
+        "여권번호",
+        "면허번호",
     }
 )
 
@@ -42,23 +51,31 @@ DEFAULT_PSEUDO_COLUMNS: frozenset[str] = frozenset(
     }
 )
 
-_RRN_RE = re.compile(r"\b(\d{6})[- ]?([1-4]\d{6})\b")
-_PHONE_RE = re.compile(r"\b01[016789][-\s]?\d{3,4}[-\s]?\d{4}\b")
-_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
-_CARD_RE = re.compile(r"\b(?:\d[ -]?){13,19}\b")
-_CHART_RE = re.compile(r"\bCHT-\d{4,10}\b")
+_RRN_RE = re.compile(r"(?<!\d)(\d{6})[- ]?([1-8]\d{6})(?!\d)")
+_PHONE_RE = re.compile(
+    r"(?<!\d)(?:\+82[-.\s]?|0)(?:1[016789]|2|[3-6][1-5])[-.\s]?\d{3,4}[-.\s]?\d{4}(?!\d)"
+)
+_EMAIL_RE = re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?![A-Za-z0-9-])")
+_CARD_RE = re.compile(r"(?<![A-Za-z0-9_])(?:\d[ -]?){13,19}(?![A-Za-z0-9_])")
+_CHART_RE = re.compile(r"(?<![A-Za-z0-9])(?:CHT|MRN|PT)-\d{4,10}(?![A-Za-z0-9])")
 
 
 def is_valid_korean_rrn(value: str) -> bool:
-    """Validate 13-digit Korean Resident Registration Number format + checksum."""
+    """Validate 13-digit Korean RRN (pre-2020 checksum or valid post-2020 calendar date)."""
     digits_only = re.sub(r"\D", "", value)
     if len(digits_only) != 13:
         return False
-    if digits_only[6] not in ("1", "2", "3", "4"):
+    if digits_only[6] not in ("1", "2", "3", "4", "5", "6", "7", "8"):
+        return False
+    month = int(digits_only[2:4])
+    day = int(digits_only[4:6])
+    if not (1 <= month <= 12 and 1 <= day <= 31):
         return False
     weights = [2, 3, 4, 5, 6, 7, 8, 9, 2, 3, 4, 5]
     total = sum(int(digits_only[i]) * weights[i] for i in range(12))
     check = (11 - (total % 11)) % 10
+    if digits_only[6] in ("5", "6", "7", "8"):
+        check = (check + 2) % 10
     return check == int(digits_only[12])
 
 
@@ -188,6 +205,24 @@ def sanitize_record_for_silver(
             clean[key] = redacted
             for k in inline_kinds:
                 events.append(f"redacted_inline:{key}:{k}")
+        elif isinstance(val, dict):
+            nested_clean, nested_events = sanitize_record_for_silver(val, salt, drop_columns, pseudo_columns)
+            clean[key] = nested_clean
+            events.extend(f"{key}.{ev}" for ev in nested_events)
+        elif isinstance(val, list):
+            out_list: list[object] = []
+            for item in val:
+                if isinstance(item, str):
+                    r_str, r_kinds = _redact_inline_phi(item)
+                    out_list.append(r_str)
+                    events.extend(f"redacted_inline:{key}:{k}" for k in r_kinds)
+                elif isinstance(item, dict):
+                    nc, ne = sanitize_record_for_silver(item, salt, drop_columns, pseudo_columns)
+                    out_list.append(nc)
+                    events.extend(f"{key}.{ev}" for ev in ne)
+                else:
+                    out_list.append(item)
+            clean[key] = out_list
         else:
             clean[key] = val
 

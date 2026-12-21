@@ -7,10 +7,11 @@ import json
 import os
 import urllib.error
 import urllib.request
+import uuid
 from collections import deque
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 
 from apps.archive.scanner import ingest_raw_file
 from apps.connectors.base import get_cursor, save_cursor, validate_official_url
@@ -61,6 +62,17 @@ def load_notion_token(paths: AppPaths) -> str | None:
         return None
 
 
+def _atomic_write_notion_json(cfg_path: Path, data: dict[str, str]) -> None:
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = cfg_path.with_name(f".{cfg_path.name}.{uuid.uuid4().hex[:8]}.tmp")
+    tmp_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+    try:
+        os.chmod(tmp_path, 0o600)
+    except OSError:
+        pass
+    os.replace(tmp_path, cfg_path)
+
+
 def save_notion_token(paths: AppPaths, token: str) -> None:
     """Persist or clear Read-Only Notion Integration token inside gitignored config_dir."""
     clean = token.strip()
@@ -69,12 +81,7 @@ def save_notion_token(paths: AppPaths, token: str) -> None:
         if cfg_path.exists():
             cfg_path.unlink()
         return
-    cfg_path.parent.mkdir(parents=True, exist_ok=True)
-    cfg_path.write_text(json.dumps({"notion_token": clean}, ensure_ascii=False, indent=2), encoding="utf-8")
-    try:
-        os.chmod(cfg_path, 0o600)
-    except OSError:
-        pass
+    _atomic_write_notion_json(cfg_path, {"notion_token": clean})
 
 
 def get_notion_token_status(paths: AppPaths) -> dict[str, Any]:
@@ -117,23 +124,20 @@ def save_notion_oauth_app(
         return
     if not cid or not csec:
         raise ValueError("client_id_and_secret_required")
-    cfg_path.parent.mkdir(parents=True, exist_ok=True)
-    cfg_path.write_text(
-        json.dumps(
-            {
-                "client_id": cid,
-                "client_secret": csec,
-                "redirect_uri": redir,
-            },
-            ensure_ascii=False,
-            indent=2,
-        ),
-        encoding="utf-8",
+    parsed_redir = urlparse(redir)
+    host = (parsed_redir.hostname or "").lower()
+    if parsed_redir.scheme.lower() != "https" and not (
+        parsed_redir.scheme.lower() == "http" and host in ("127.0.0.1", "localhost")
+    ):
+        raise ValueError("oauth_redirect_uri_must_be_https_or_loopback")
+    _atomic_write_notion_json(
+        cfg_path,
+        {
+            "client_id": cid,
+            "client_secret": csec,
+            "redirect_uri": redir,
+        },
     )
-    try:
-        os.chmod(cfg_path, 0o600)
-    except OSError:
-        pass
 
 
 def load_notion_oauth_app(paths: AppPaths) -> dict[str, str] | None:
@@ -262,13 +266,20 @@ def _default_notion_transport(
     opener = urllib.request.build_opener(_NoRedirectHandler)
     try:
         with opener.open(req, timeout=20) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
+            raw_bytes = resp.read(10 * 1024 * 1024 + 1)
+            if len(raw_bytes) > 10 * 1024 * 1024:
+                raise RuntimeError("notion_response_too_large")
+            raw = raw_bytes.decode("utf-8", errors="replace")
             return json.loads(raw) if raw else {}
     except urllib.error.HTTPError as exc:
-        err_body = exc.read().decode("utf-8", errors="replace")[:300]
-        raise RuntimeError(f"notion_http_error:{exc.code}:{err_body}") from exc
+        err_body = exc.read(512).decode("utf-8", errors="replace")[:300]
+        auth_hdr = headers.get("Authorization") or ""
+        tok_part = auth_hdr.split()[-1] if auth_hdr.split() else ""
+        if tok_part and len(tok_part) >= 8:
+            err_body = err_body.replace(tok_part, "[REDACTED]")
+        raise RuntimeError(f"notion_http_error:{exc.code}:{err_body}") from None
     except urllib.error.URLError as exc:
-        raise RuntimeError(f"notion_network_error:{exc.reason}") from exc
+        raise RuntimeError(f"notion_network_error:{exc.reason}") from None
 
 
 def _notion_api_json(
@@ -627,7 +638,10 @@ def _fetch_all_block_children(
     collected: list[dict[str, Any]] = []
     cursor: str | None = None
     for _ in range(max_pages_pagination):
-        suffix = f"?page_size=100&start_cursor={cursor}" if cursor else "?page_size=100"
+        q: dict[str, str] = {"page_size": "100"}
+        if cursor:
+            q["start_cursor"] = cursor
+        suffix = f"?{urlencode(q)}"
         res = _notion_api_json(
             "GET",
             f"/blocks/{block_id_uuid}/children{suffix}",

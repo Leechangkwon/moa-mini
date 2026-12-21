@@ -94,8 +94,11 @@ def search_archive(
                 rows = conn.execute(fts_sql, fts_params).fetchall()
 
             if not rows:
+                escaped_like = (
+                    clean_query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                )
                 like_params = dict(params)
-                like_params["like_pat"] = "%" + clean_query + "%"
+                like_params["like_pat"] = "%" + escaped_like + "%"
                 like_sql = "".join(
                     [
                         "SELECT archive_items.id, archive_items.source_type, archive_items.domain, ",
@@ -105,7 +108,7 @@ def search_archive(
                         "archive_items.updated_at ",
                         "FROM archive_items WHERE ",
                         scoped_where,
-                        " AND (archive_items.title LIKE :like_pat OR archive_items.summary LIKE :like_pat OR archive_items.body_clean LIKE :like_pat) ",
+                        " AND (archive_items.title LIKE :like_pat ESCAPE '\\' OR archive_items.summary LIKE :like_pat ESCAPE '\\' OR archive_items.body_clean LIKE :like_pat ESCAPE '\\') ",
                         "ORDER BY archive_items.updated_at DESC LIMIT :limit",
                     ]
                 )
@@ -119,6 +122,9 @@ def search_archive(
             results.append(item)
 
         if log_zero_hit and clean_query and not results and user.role in _INTERNAL_SIGNAL_ROLES:
+            from apps.core.phi_gate import _redact_inline_phi
+
+            safe_q, _ = _redact_inline_phi(clean_query[:120])
             sig_id = f"sig_{uuid.uuid4().hex[:12]}"
             sig_sql = (
                 "INSERT INTO evolve_signals (id, source, tag, report_id, domain, author_user_id, note, status, created_at) "
@@ -129,7 +135,7 @@ def search_archive(
                 {
                     "id": sig_id,
                     "uid": user.user_id,
-                    "note": f"Zero-hit search query: {clean_query[:120]}",
+                    "note": f"Zero-hit search query: {safe_q}",
                     "created_at": utc_iso(),
                 },
             )

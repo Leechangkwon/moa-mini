@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 from typing import Any
 
-from apps.archive.search import search_archive
 from apps.archive.scanner import ingest_raw_file
+from apps.archive.search import search_archive
 from apps.connectors.base import assert_no_phi_outbound, record_messenger_event
 from apps.connectors.otp import consume_messenger_otp, resolve_bound_user
 from apps.core.authz import (
@@ -15,6 +16,7 @@ from apps.core.authz import (
     Role,
     Sensitivity,
     UserPrincipal,
+    decide_access,
     decide_jandi_topic_output,
 )
 from apps.core.paths import AppPaths
@@ -132,7 +134,7 @@ def _format_jandi_reply(
     return {
         "status": status,
         "body": safe_body,
-        "connectColor": "#0e292c" if status == 200 else "#b88e43",
+        "connectColor": "#1a1612" if status == 200 else "#c23a00",
         "decision_code": decision_code,
     }
 
@@ -247,6 +249,7 @@ def handle_jandi_webhook(
     *,
     salt: bytes,
     expected_token: str | None = None,
+    allow_unsigned_local_sim: bool = False,
 ) -> dict[str, Any]:
     """Process JANDI Outgoing Webhook slash commands under 3D RBAC + Topic Ceiling."""
     topic_id = str(payload.get("topicId") or payload.get("topic_id") or "topic_all_hands").strip()
@@ -255,7 +258,20 @@ def handle_jandi_webhook(
     ).strip()
     raw_text = str(payload.get("text") or payload.get("data") or "").strip()
 
-    if expected_token:
+    if not expected_token:
+        if not allow_unsigned_local_sim:
+            return _format_jandi_reply(
+                store,
+                topic_id=topic_id,
+                external_user_id=external_user_id,
+                user_id=None,
+                command="auth",
+                request_text=raw_text,
+                body="웹훅 인증 토큰이 서버에 설정되지 않았습니다.",
+                decision_code="deny:webhook_token_unconfigured",
+                status=401,
+            )
+    else:
         provided = str(payload.get("token") or "")
         if not hmac.compare_digest(provided, expected_token):
             return _format_jandi_reply(
@@ -319,6 +335,20 @@ def handle_jandi_webhook(
     )
     topic_entity = topic_cfg.get("allowed_entity_id") if topic_cfg else None
 
+    liveness = decide_access(user, ResourceContext(Sensitivity.L3_INTERNAL, domain="ops"), action="read")
+    if not liveness.allowed and liveness.code == "deny:account_inactive_or_expired":
+        return _format_jandi_reply(
+            store,
+            topic_id=topic_id,
+            external_user_id=external_user_id,
+            user_id=user.user_id,
+            command=cmd or "auth",
+            request_text=raw_text,
+            body="비활성화되었거나 만료된 계정입니다.",
+            decision_code=liveness.code,
+            status=403,
+        )
+
     if cmd == "/찾기":
         body, code = _handle_jandi_search(store, user, arg, topic_max, topic_entity)
         return _format_jandi_reply(
@@ -359,8 +389,15 @@ def handle_jandi_webhook(
         target_entity = topic_entity
         if target_entity is None and user.role in (Role.CLINIC_LEAD, Role.STAFF) and user.allowed_entities:
             target_entity = sorted(user.allowed_entities)[0]
-        rec_sens = topic_max if SENSITIVITY_RESTRICTIVENESS[topic_max] <= SENSITIVITY_RESTRICTIVENESS[Sensitivity.L2_ENTITY_RESTRICTED] else Sensitivity.L3_INTERNAL
-        item_id = f"jandi_note_{abs(hash((user.user_id, raw_text, utc_iso()))) % 10**10}"
+        # Never downgrade sensitive topics (e.g., L1 -> L3); clamp L0 out and L4 IR notes to L3.
+        if topic_max == Sensitivity.L0_BRONZE_PHI:
+            rec_sens = Sensitivity.L1_CONFIDENTIAL
+        elif topic_max == Sensitivity.L4_IR_PUBLISHED:
+            rec_sens = Sensitivity.L3_INTERNAL
+        else:
+            rec_sens = topic_max
+        digest = hashlib.sha256(f"{user.user_id}:{raw_text}:{utc_iso()}".encode("utf-8")).hexdigest()[:12]
+        item_id = f"jandi_note_{digest}"
         res = ingest_raw_file(
             store,
             paths,
@@ -472,7 +509,15 @@ def handle_jandi_webhook(
                 body="[토픽 권한 상한 초과] 승인 대기 목록은 웹 콘솔(/evolve)에서 확인하세요.",
                 decision_code="topic_ceiling_exceeded_link_only",
             )
-        pending = [p for p in list_proposals(store) if p["status"] == "pending_hitl"]
+        pending = [
+            p for p in list_proposals(store)
+            if p["status"] == "pending_hitl"
+            and (
+                user.role in (Role.SUPER_ADMIN, Role.EXECUTIVE)
+                or "*" in user.allowed_domains
+                or str(p.get("domain") or "") in user.allowed_domains
+            )
+        ]
         if not pending:
             msg = "현재 승인 대기 중인 자가발전 제안이 없습니다."
         else:

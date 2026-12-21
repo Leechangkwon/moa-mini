@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import json
 import os
+import re
+import threading
 from dataclasses import dataclass, field
 from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 from apps.archive.scanner import ingest_raw_file
 from apps.archive.search import get_archive_item, search_archive
@@ -22,10 +25,12 @@ from apps.connectors.collector import (
     get_collector_run,
     get_collector_stats,
     get_department,
+    get_incremental_sync_status,
     list_collector_runs,
     list_departments,
     list_registry_items,
     normalize_notion_id,
+    run_incremental_sync_cycle,
     upsert_department,
 )
 from apps.connectors.daou import build_synthetic_daou_messages, sync_daou_messages
@@ -85,11 +90,65 @@ from apps.evolve.engine import (
     list_signals,
     submit_signal,
 )
+from apps.market.drive_vault import (
+    build_drive_node_quick_peek,
+    clone_drive_node,
+    convert_binary_node_to_document,
+    create_blank_drive_file,
+    create_drive_folder,
+    ensure_department_shared_folder,
+    ensure_vault_search_index_backfilled,
+    export_node_to_markdown_bytes,
+    export_workbook_sheet_to_csv_bytes,
+    export_workbook_to_xlsx_bytes,
+    get_archive_node,
+    get_node_ancestors,
+    ingest_drive_file,
+    is_drive_node_pinned,
+    list_accessible_drive_browser,
+    list_node_permissions,
+    list_node_revisions,
+    list_sibling_drive_nodes,
+    load_drive_node_raw_bytes,
+    move_drive_nodes,
+    purge_trashed_nodes,
+    record_drive_node_recent,
+    rename_drive_node,
+    resolve_node_access,
+    restore_drive_node_revision,
+    restore_trashed_nodes,
+    save_drive_node_content,
+    toggle_drive_node_pin,
+    trash_drive_nodes,
+    update_node_sharing,
+)
+from apps.market.hub import (
+    build_contract_csv_template,
+    build_market_catalog_context,
+    ensure_default_market_datasets,
+    export_dataset_slice,
+    fetch_custom_dataset_sheet_payload,
+    get_market_dataset,
+    grant_dataset_access,
+    ingest_structured_upload,
+    list_accessible_datasets,
+    list_dataset_ingest_runs,
+    list_market_categories,
+    query_collection_explorer,
+    query_structured_explorer,
+    record_dataset_view,
+    save_custom_dataset_rows,
+    toggle_dataset_pin,
+    update_dataset_classification,
+    upsert_market_category,
+)
 from apps.mcp.oauth import create_authorization_code, exchange_code_for_token
 from apps.mcp.server import dispatch_mcp_rpc
 from apps.mcp.tools import MCP_TOOL_SPECS
 from apps.reports.builder import (
+    build_daily_flash_snapshot,
     build_ir_pack_snapshot,
+    build_monthly_board_snapshot,
     compute_dental_kpis,
     compute_mso_kpis,
     list_snapshots,
@@ -100,6 +159,22 @@ from apps.reports.charts import (
     render_mix_donut_svg,
     render_mso_pl_svg,
     render_provider_bar_svg,
+)
+from apps.web.collab_ws import (
+    DriveCollabHub,
+    compute_ws_accept,
+    serve_drive_websocket_connection,
+)
+from apps.web.drive_views import (
+    render_drive_browser_page,
+    render_drive_file_editor_page,
+)
+from apps.web.market_views import (
+    render_chat_explorer_page,
+    render_market_catalog_page,
+    render_market_collect_page,
+    render_structured_explorer_page,
+    render_wiki_explorer_page,
 )
 from apps.web.views import (
     render_account_page,
@@ -119,7 +194,7 @@ from apps.web.views import (
     render_users_page,
 )
 
-MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+MAX_UPLOAD_BYTES = 100 * 1024 * 1024
 
 SESSION_COOKIE_NAME = "moa_session"
 HOST_SESSION_COOKIE_NAME = "__Host-moa_session"
@@ -128,7 +203,9 @@ STRICT_CSP = (
     "script-src 'self'; "
     "style-src 'self'; "
     "font-src 'self'; "
-    "img-src 'self' data:; "
+    "img-src 'self' data: blob:; "
+    "connect-src 'self' ws: wss:; "
+    "frame-src 'self'; "
     "object-src 'none'; "
     "base-uri 'self'; "
     "frame-ancestors 'none'; "
@@ -187,11 +264,11 @@ def _parse_json_body(body: bytes) -> dict[str, Any]:
     return parsed
 
 
-def _parse_multipart_form(
+def _parse_multipart_form_multi(
     content_type: str,
     body: bytes,
-) -> tuple[dict[str, str], dict[str, tuple[str, bytes]]]:
-    """Parse RFC 7578 multipart/form-data without deprecated stdlib cgi."""
+) -> tuple[dict[str, list[str]], dict[str, list[tuple[str, bytes]]]]:
+    """Parse RFC 7578 multipart/form-data preserving multi-file uploads and repeated fields."""
     if len(body) > MAX_UPLOAD_BYTES:
         raise ValueError("upload_too_large")
     boundary: bytes | None = None
@@ -205,8 +282,8 @@ def _parse_multipart_form(
     if not boundary:
         raise ValueError("missing_multipart_boundary")
 
-    fields: dict[str, str] = {}
-    files: dict[str, tuple[str, bytes]] = {}
+    fields: dict[str, list[str]] = {}
+    files: dict[str, list[tuple[str, bytes]]] = {}
     delim = b"--" + boundary
     chunks = body.split(delim)
     for chunk in chunks[1:]:
@@ -257,19 +334,35 @@ def _parse_multipart_form(
         if not field_name:
             continue
         if file_name is not None:
-            files[field_name] = (file_name, part_body)
+            files.setdefault(field_name, []).append((file_name, part_body))
         else:
-            fields[field_name] = part_body.decode("utf-8", errors="replace")
+            fields.setdefault(field_name, []).append(part_body.decode("utf-8", errors="replace"))
 
     return fields, files
 
 
+def _parse_multipart_form(
+    content_type: str,
+    body: bytes,
+) -> tuple[dict[str, str], dict[str, tuple[str, bytes]]]:
+    """Single-value wrapper around `_parse_multipart_form_multi` for existing endpoints."""
+    multi_fields, multi_files = _parse_multipart_form_multi(content_type, body)
+    fields = {k: vals[-1] for k, vals in multi_fields.items() if vals}
+    files = {k: vals[-1] for k, vals in multi_files.items() if vals}
+    return fields, files
+
+
 def _can_collect_for_department(user: UserPrincipal, dept: dict[str, Any]) -> bool:
-    """Verify user may archive documents into the target department's sensitivity & entity scope."""
-    if user.role in (Role.INVESTOR, Role.EXTERNAL_PARTNER):
+    """Verify user may archive/inspect documents for the target department's 3D scope."""
+    if not user.is_active or user.role in (Role.INVESTOR, Role.EXTERNAL_PARTNER):
         return False
     sens = str(dept.get("default_sensitivity") or Sensitivity.L3_INTERNAL.value)
+    dept_domain = str(dept.get("domain") or "").strip().lower() or None
+    if sens == Sensitivity.L0_BRONZE_PHI.value:
+        return False
     if sens == Sensitivity.L1_CONFIDENTIAL.value:
+        if not user.reauth_fresh:
+            return False
         if user.role in (Role.SUPER_ADMIN, Role.EXECUTIVE):
             return True
         return user.role == Role.HQ_MANAGER and "confidential" in user.allowed_domains
@@ -277,8 +370,28 @@ def _can_collect_for_department(user: UserPrincipal, dept: dict[str, Any]) -> bo
         if user.role in (Role.SUPER_ADMIN, Role.EXECUTIVE):
             return True
         ent = dept.get("default_entity_id")
-        return "*" in user.allowed_entities or (ent is not None and ent in user.allowed_entities)
+        ent_ok = "*" in user.allowed_entities or (ent is not None and ent in user.allowed_entities)
+        dom_ok = (
+            user.role == Role.CLINIC_LEAD
+            or dept_domain is None
+            or "*" in user.allowed_domains
+            or dept_domain in user.allowed_domains
+        )
+        return ent_ok and dom_ok
     return True
+
+
+def _is_safe_local_next(raw_next: str) -> bool:
+    val = (raw_next or "").strip()
+    if not val or not val.startswith("/") or val.startswith("//"):
+        return False
+    if "\\" in val or any(ord(ch) < 32 for ch in val):
+        return False
+    parsed = urlparse(val)
+    return parsed.scheme == "" and parsed.netloc == ""
+
+
+_LOOPBACK_HOST_RE = re.compile(r"^(?:127\.0\.0\.1|localhost)(?::\d{1,5})?$")
 
 
 def _get_header(headers: dict[str, str], name: str) -> str | None:
@@ -297,15 +410,20 @@ def _session_cookie_name() -> str:
 
 
 def _is_cross_site_mutation(req_headers: dict[str, str]) -> bool:
-    """Block cross-site POST mutations via Sec-Fetch-Site and Origin vs Host check (ASVS-06)."""
+    """Block cross-site POST mutations via Sec-Fetch-Site, Origin, and Referer vs Host (ASVS-06)."""
     sec_fetch = (_get_header(req_headers, "Sec-Fetch-Site") or "").strip().lower()
     if sec_fetch == "cross-site":
         return True
-    origin = (_get_header(req_headers, "Origin") or "").strip()
     host = (_get_header(req_headers, "Host") or "").strip().lower()
+    origin = (_get_header(req_headers, "Origin") or "").strip()
     if origin and host:
         origin_host = (urlparse(origin).netloc or "").strip().lower()
         if origin_host and origin_host != host:
+            return True
+    referer = (_get_header(req_headers, "Referer") or "").strip()
+    if not origin and referer and host:
+        ref_host = (urlparse(referer).netloc or "").strip().lower()
+        if ref_host and ref_host != host:
             return True
     return False
 
@@ -344,6 +462,7 @@ class MoaWebApp:
         self.kakao_webhook_token = kakao_webhook_token
         self.notion_transport = notion_transport
         self.telegram_transport = telegram_transport
+        self.collab_hub = DriveCollabHub()
 
     def handle_request(
         self,
@@ -422,6 +541,8 @@ class MoaWebApp:
                 next_q = qs.get("next", [""])[0]
                 return self._html(200, render_login_page(next_path=next_q))
             if norm_method == "POST":
+                if _is_cross_site_mutation(req_headers):
+                    return self._error(403, "교차 출처(Cross-Site) 로그인 요청이 차단되었습니다.")
                 return self._handle_login(body)
             return self._error(405, "지원하지 않는 HTTP 메서드입니다.")
 
@@ -429,6 +550,8 @@ class MoaWebApp:
             if norm_method == "GET":
                 return self._html(200, render_invite_page())
             if norm_method == "POST":
+                if _is_cross_site_mutation(req_headers):
+                    return self._error(403, "교차 출처(Cross-Site) 초대 등록 요청이 차단되었습니다.")
                 form = _parse_form(body)
                 ok, code = self.store.redeem_invite_token(
                     raw_invite_token=form.get("invite_token", ""),
@@ -455,7 +578,7 @@ class MoaWebApp:
                 if (
                     ret_host
                     and ret_host != cur_host
-                    and (ret_host.startswith("127.0.0.1:") or ret_host.startswith("localhost:") or ret_host in ("127.0.0.1", "localhost"))
+                    and _LOOPBACK_HOST_RE.match(ret_host)
                 ):
                     return self._redirect(f"http://{ret_host}{raw_path}", status=302)
             if path.startswith("/api/"):
@@ -471,6 +594,7 @@ class MoaWebApp:
         # 4. Origin & CSRF verification on all authenticated POST routes
         form_data: dict[str, str] = {}
         uploaded_files: dict[str, tuple[str, bytes]] = {}
+        uploaded_file_lists: dict[str, list[tuple[str, bytes]]] = {}
         json_data: dict[str, Any] = {}
         if norm_method == "POST":
             if _is_cross_site_mutation(req_headers):
@@ -487,10 +611,12 @@ class MoaWebApp:
                 provided_csrf = str(json_data.get("csrf_token") or _get_header(req_headers, "X-CSRF-Token") or "")
             elif "multipart/form-data" in ctype:
                 try:
-                    form_data, uploaded_files = _parse_multipart_form(
+                    multi_fields, uploaded_file_lists = _parse_multipart_form_multi(
                         _get_header(req_headers, "Content-Type") or "",
                         body,
                     )
+                    form_data = {k: vals[-1] for k, vals in multi_fields.items() if vals}
+                    uploaded_files = {k: vals[-1] for k, vals in uploaded_file_lists.items() if vals}
                 except ValueError as exc:
                     status_code = 413 if "too_large" in str(exc) else 400
                     return self._error(status_code, f"업로드 형식 오류 ({exc})", user, display_name, csrf_token, reauth_fresh)
@@ -562,7 +688,7 @@ class MoaWebApp:
                     return self._redirect("/ir", status=303)
                 if user.role == Role.EXTERNAL_PARTNER:
                     return self._redirect("/archive", status=303)
-                return self._redirect("/?pw_initialized=1", status=303)
+                return self._redirect("/market?pw_initialized=1", status=303)
             return self._error(405, "지원하지 않는 HTTP 메서드입니다.", user, display_name, csrf_token, reauth_fresh)
 
         if must_change_pw and path not in ("/account/change-password", "/account/password", "/logout"):
@@ -575,12 +701,1010 @@ class MoaWebApp:
                 return self._redirect("/ir", status=302)
             if user.role == Role.EXTERNAL_PARTNER:
                 return self._redirect("/archive", status=302)
+            return self._redirect("/market", status=302)
+
+        if path == "/dashboard" and norm_method == "GET":
+            if user.role == Role.INVESTOR:
+                return self._redirect("/ir", status=302)
+            if user.role == Role.EXTERNAL_PARTNER:
+                return self._redirect("/archive", status=302)
             return self._render_home_route(user, display_name, csrf_token, reauth_fresh)
+
+        if path == "/api/market/datasets" and norm_method == "GET":
+            ds_items = list_accessible_datasets(
+                self.store,
+                user,
+                kind_filter=qs.get("kind", ["all"])[0],
+                domain_filter=qs.get("domain", ["all"])[0],
+                entity_filter=qs.get("entity_id", ["all"])[0],
+                category_filter=qs.get("category", ["all"])[0],
+                dept_filter=qs.get("dept", ["all"])[0],
+                source_filter=qs.get("source", ["all"])[0],
+                tag_filter=qs.get("tag", [""])[0],
+                scope_filter=qs.get("scope", ["all"])[0],
+                query=qs.get("q", [""])[0],
+            )
+            return self._json(200, {"count": len(ds_items), "datasets": ds_items})
+
+        if path == "/market" and norm_method == "GET":
+            catalog_ctx = build_market_catalog_context(
+                self.store,
+                user,
+                view_mode="list" if qs.get("view", ["grid"])[0] == "list" else "grid",
+                group_by=qs.get("group_by", ["category"])[0],
+                nav_axis=qs.get("nav_axis", [""])[0],
+                scope_filter=qs.get("scope", ["all"])[0],
+                category_filter=qs.get("category", ["all"])[0],
+                dept_filter=qs.get("dept", ["all"])[0],
+                kind_filter=qs.get("kind", ["all"])[0],
+                source_filter=qs.get("source", ["all"])[0],
+                domain_filter=qs.get("domain", ["all"])[0],
+                entity_filter=qs.get("entity_id", ["all"])[0],
+                tag_filter=qs.get("tag", [""])[0],
+                query=qs.get("q", [""])[0],
+            )
+            banner_mkt: str | None = None
+            if qs.get("cat_saved"):
+                banner_mkt = "업무 분류 폴더가 저장되었습니다."
+            elif qs.get("classified"):
+                banner_mkt = "데이터셋 분류·태그·상태가 업데이트되었습니다."
+            return self._html(
+                200,
+                render_market_catalog_page(
+                    user=user,
+                    display_name=display_name,
+                    csrf_token=csrf_token,
+                    reauth_fresh=reauth_fresh,
+                    catalog_ctx=catalog_ctx,
+                    banner_message=banner_mkt,
+                ),
+            )
+
+        if path == "/market/categories" and norm_method == "POST":
+            try:
+                upsert_market_category(
+                    self.store,
+                    user,
+                    category_code=form_data.get("category_code", ""),
+                    name=form_data.get("name", ""),
+                    description=form_data.get("description", ""),
+                    sort_order=int(form_data.get("sort_order", "100") or "100"),
+                    is_archived=form_data.get("is_archived", "") in ("1", "true", "on"),
+                )
+            except PermissionError:
+                return self._error(403, "업무 분류 폴더 관리는 본사 운영팀 이상만 수행할 수 있습니다.", user, display_name, csrf_token, reauth_fresh)
+            except ValueError as exc:
+                return self._error(400, f"폴더 입력값 오류: {exc}", user, display_name, csrf_token, reauth_fresh)
+            next_url = form_data.get("next", "/market")
+            if not _is_safe_local_next(next_url):
+                next_url = "/market"
+            sep = "&" if "?" in next_url else "?"
+            return self._redirect(f"{next_url}{sep}cat_saved=1", status=303)
+
+        if path == "/market/collect" and norm_method == "GET":
+            if user.role in (Role.INVESTOR, Role.EXTERNAL_PARTNER):
+                return self._error(403, "외부 계정은 데이터 수집 화면에 접근할 수 없습니다.", user, display_name, csrf_token, reauth_fresh)
+            ensure_default_market_datasets(self.store)
+            collect_banner: str | None = None
+            if qs.get("synced_all"):
+                sc = qs.get("synced_cnt", ["0"])[0]
+                sk = qs.get("skipped_cnt", ["0"])[0]
+                collect_banner = f"증분 동기화 완료: 신규·갱신 {sc}건 반영, 변경없음 {sk}건 건너뜀."
+            return self._html(
+                200,
+                render_market_collect_page(
+                    user=user,
+                    display_name=display_name,
+                    csrf_token=csrf_token,
+                    reauth_fresh=reauth_fresh,
+                    recent_runs=list_dataset_ingest_runs(self.store, limit=12),
+                    categories=list_market_categories(self.store),
+                    departments=list_departments(self.store),
+                    sync_status=get_incremental_sync_status(self.store, self.paths),
+                    banner_message=collect_banner,
+                ),
+            )
+
+        if path == "/market/collect/structured" and norm_method == "POST":
+            if user.role in (Role.INVESTOR, Role.EXTERNAL_PARTNER):
+                return self._error(403, "외부 계정은 데이터를 업로드할 수 없습니다.", user, display_name, csrf_token, reauth_fresh)
+            contract_id = form_data.get("contract_id", "dental_billing").strip()
+            file_entry = uploaded_files.get("data_file")
+            if file_entry is None:
+                return self._error(400, "업로드할 CSV 또는 XLSX 파일을 선택해 주세요.", user, display_name, csrf_token, reauth_fresh)
+            fname, raw_bytes = file_entry
+            ok, msg, detail = ingest_structured_upload(
+                self.store,
+                self.paths,
+                user,
+                contracts_dir=self.contracts_dir,
+                contract_id=contract_id,
+                filename=fname,
+                raw_bytes=raw_bytes,
+                phi_salt=self.phi_salt,
+                custom_title=form_data.get("custom_title", ""),
+                custom_summary=form_data.get("custom_summary", ""),
+                category_code=form_data.get("category_code", ""),
+                owner_dept_code=form_data.get("owner_dept_code", ""),
+                source_channel=form_data.get("source_channel", ""),
+                refresh_cycle=form_data.get("refresh_cycle", ""),
+                tags_raw=form_data.get("tags", ""),
+                sensitivity_raw=form_data.get("sensitivity", ""),
+            )
+            if not ok:
+                status_c = 403 if str(detail.get("code") or "").startswith("deny:") else 400
+                return self._html(
+                    status_c,
+                    render_market_collect_page(
+                        user=user,
+                        display_name=display_name,
+                        csrf_token=csrf_token,
+                        reauth_fresh=reauth_fresh,
+                        recent_runs=list_dataset_ingest_runs(self.store, limit=12),
+                        categories=list_market_categories(self.store),
+                        departments=list_departments(self.store),
+                        banner_message=msg,
+                        banner_kind="danger",
+                    ),
+                )
+            return self._redirect(f"/market/{detail['dataset_id']}?ingested=1", status=303)
+
+        if path.startswith("/market/templates/") and path.endswith(".csv") and norm_method == "GET":
+            contract_slug = path[len("/market/templates/") : -len(".csv")].strip()
+            try:
+                dl_name, csv_bytes = build_contract_csv_template(self.contracts_dir, contract_slug)
+            except KeyError:
+                return self._error(404, "요청한 데이터 계약 템플릿을 찾을 수 없습니다.", user, display_name, csrf_token, reauth_fresh)
+            hdrs = _security_headers()
+            hdrs["Content-Disposition"] = f'attachment; filename="{dl_name}"'
+            return WebResponse(200, "text/csv; charset=utf-8", csv_bytes, hdrs)
+
+        if path == "/market/drive" and norm_method == "GET":
+            trash_mode = qs.get("trash", ["0"])[0] == "1"
+            try:
+                browser_ctx = list_accessible_drive_browser(
+                    self.store,
+                    user,
+                    folder_id="" if trash_mode else qs.get("folder", [""])[0],
+                    query=qs.get("q", [""])[0],
+                    kind_filter=qs.get("kind", ["all"])[0],
+                    visibility_filter=qs.get("visibility", ["all"])[0],
+                    sort_by=qs.get("sort_by", ["name"])[0],
+                    sort_dir=qs.get("sort_dir", ["asc"])[0],
+                    trash_mode=trash_mode,
+                )
+            except PermissionError:
+                return self._error(403, "해당 폴더에 대한 열람 권한이 없습니다.", user, display_name, csrf_token, reauth_fresh)
+
+            act_fld = browser_ctx["active_folder"]
+            can_share_fld = act_fld is not None and (
+                act_fld.get("access_level") == "owner" or user.role == Role.SUPER_ADMIN
+            )
+            fld_perms = (
+                list_node_permissions(self.store, str(act_fld["id"]))
+                if (can_share_fld and act_fld is not None)
+                else []
+            )
+            cand_users = (
+                [u for u in self.store.list_users() if str(u.get("user_id")) != user.user_id]
+                if can_share_fld
+                else []
+            )
+            drv_banner: str | None = None
+            if qs.get("folder_created"):
+                drv_banner = "새 폴더가 생성되었습니다."
+            elif qs.get("uploaded_count"):
+                drv_banner = f"파일 {qs['uploaded_count'][0]}건이 현재 폴더에 안전하게 아카이빙되었습니다."
+            elif qs.get("renamed"):
+                drv_banner = "이름 및 설명이 변경되었습니다."
+            elif qs.get("moved"):
+                drv_banner = "선택한 항목이 지정한 폴더로 이동되었습니다."
+            elif qs.get("trashed"):
+                drv_banner = "선택한 항목이 휴지통으로 이동되었습니다."
+            elif qs.get("restored_trash"):
+                drv_banner = "선택한 항목이 휴지통에서 복원되었습니다."
+            elif qs.get("purged"):
+                drv_banner = "선택한 항목이 영구 삭제되었습니다."
+            elif qs.get("shared"):
+                drv_banner = "폴더 공유 및 열람·편집 권한 설정이 업데이트되었습니다."
+            return self._html(
+                200,
+                render_drive_browser_page(
+                    user=user,
+                    display_name=display_name,
+                    csrf_token=csrf_token,
+                    reauth_fresh=reauth_fresh,
+                    browser_ctx=browser_ctx,
+                    active_folder_permissions=fld_perms,
+                    candidate_users=cand_users,
+                    departments=list_departments(self.store),
+                    banner_message=drv_banner,
+                ),
+            )
+
+        if path == "/market/drive/folder" and norm_method == "POST":
+            try:
+                created_fld = create_drive_folder(
+                    self.store,
+                    user,
+                    name=form_data.get("name", ""),
+                    parent_id=form_data.get("parent_id", ""),
+                    summary=form_data.get("summary", ""),
+                    visibility=form_data.get("visibility", "restricted"),
+                    dept_code=form_data.get("dept_code", ""),
+                )
+            except KeyError:
+                return self._error(404, "상위 폴더를 찾을 수 없습니다.", user, display_name, csrf_token, reauth_fresh)
+            except PermissionError:
+                return self._error(403, "이 폴더 아래에 새 폴더를 만들 권한이 없습니다.", user, display_name, csrf_token, reauth_fresh)
+            except ValueError as exc:
+                return self._error(400, f"폴더 생성 입력 오류: {exc}", user, display_name, csrf_token, reauth_fresh)
+            return self._redirect(f"/market/drive?folder={quote(str(created_fld['id']))}&folder_created=1", status=303)
+
+        if path == "/market/drive/create" and norm_method == "POST":
+            try:
+                created_file = create_blank_drive_file(
+                    self.store,
+                    self.paths,
+                    user,
+                    kind=form_data.get("kind", "workbook"),
+                    name=form_data.get("name", ""),
+                    parent_id=form_data.get("parent_id", ""),
+                )
+            except KeyError:
+                return self._error(404, "대상 폴더를 찾을 수 없습니다.", user, display_name, csrf_token, reauth_fresh)
+            except PermissionError:
+                return self._error(403, "이 폴더에 새 문서를 생성할 편집 권한이 없습니다.", user, display_name, csrf_token, reauth_fresh)
+            except ValueError as exc:
+                return self._error(400, f"새 문서 생성 오류: {exc}", user, display_name, csrf_token, reauth_fresh)
+            return self._redirect(f"/market/drive/{quote(str(created_file['id']))}?created=1", status=303)
+
+        if path == "/market/drive/bulk" and norm_method == "POST":
+            action = form_data.get("action", "").strip().lower()
+            raw_ids = form_data.get("node_ids", "")
+            node_ids = [x.strip() for x in raw_ids.split(",") if x.strip()]
+            next_url = form_data.get("next", "/market/drive")
+            if not _is_safe_local_next(next_url):
+                next_url = "/market/drive"
+            sep = "&" if "?" in next_url else "?"
+            try:
+                if action == "move":
+                    move_drive_nodes(
+                        self.store,
+                        user,
+                        node_ids=node_ids,
+                        target_parent_id=form_data.get("target_parent_id", ""),
+                    )
+                    return self._redirect(f"{next_url}{sep}moved=1", status=303)
+                if action == "trash":
+                    trash_drive_nodes(self.store, user, node_ids=node_ids)
+                    return self._redirect(f"{next_url}{sep}trashed=1", status=303)
+                if action == "restore":
+                    restore_trashed_nodes(self.store, user, node_ids=node_ids)
+                    return self._redirect(f"{next_url}{sep}restored_trash=1", status=303)
+                if action == "purge":
+                    purge_trashed_nodes(self.store, self.paths, user, node_ids=node_ids)
+                    return self._redirect(f"{next_url}{sep}purged=1", status=303)
+                return self._error(400, "지원하지 않는 일괄 작업입니다.", user, display_name, csrf_token, reauth_fresh)
+            except KeyError:
+                return self._error(404, "대상 파일 또는 폴더를 찾을 수 없습니다.", user, display_name, csrf_token, reauth_fresh)
+            except PermissionError:
+                return self._error(403, "선택한 항목에 대한 작업 권한이 없습니다.", user, display_name, csrf_token, reauth_fresh)
+            except ValueError as exc:
+                return self._error(400, f"일괄 작업 오류: {exc}", user, display_name, csrf_token, reauth_fresh)
+
+        if path == "/market/drive/upload" and norm_method == "POST":
+            entries = [
+                (fn, raw)
+                for fn, raw in uploaded_file_lists.get("drive_file", [])
+                if raw
+            ]
+            if not entries:
+                single = uploaded_files.get("drive_file")
+                if single and single[1]:
+                    entries = [single]
+            if not entries:
+                return self._error(400, "아카이빙할 파일을 선택해 주세요.", user, display_name, csrf_token, reauth_fresh)
+            parent_id = form_data.get("parent_id", "")
+            vis = form_data.get("visibility", "")
+            sum_ovr = form_data.get("summary", "")
+            ingested_nodes: list[dict[str, Any]] = []
+            try:
+                for fname, raw_bytes in entries:
+                    ingested_nodes.append(
+                        ingest_drive_file(
+                            self.store,
+                            self.paths,
+                            user,
+                            filename=fname,
+                            raw_bytes=raw_bytes,
+                            parent_id=parent_id,
+                            visibility=vis,
+                            summary_override=sum_ovr if len(entries) == 1 else "",
+                        )
+                    )
+            except KeyError:
+                return self._error(404, "업로드 대상 폴더를 찾을 수 없습니다.", user, display_name, csrf_token, reauth_fresh)
+            except PermissionError:
+                return self._error(403, "해당 폴더에 파일을 아카이빙할 편집 권한이 없습니다.", user, display_name, csrf_token, reauth_fresh)
+            except ValueError as exc:
+                return self._error(400, f"파일 파싱 또는 PHI 검증 오류: {exc}", user, display_name, csrf_token, reauth_fresh)
+            if len(ingested_nodes) == 1:
+                return self._redirect(f"/market/drive/{quote(str(ingested_nodes[0]['id']))}?uploaded=1", status=303)
+            return self._redirect(
+                f"/market/drive?folder={quote(parent_id)}&uploaded_count={len(ingested_nodes)}",
+                status=303,
+            )
+
+        if path.startswith("/api/drive/") and path.endswith("/presence") and norm_method == "GET":
+            segs = [unquote(s) for s in path.split("/") if s]
+            if len(segs) == 4:
+                node_id = segs[2]
+                acc = resolve_node_access(self.store, user, node_id)
+                if not acc:
+                    return self._json(403, {"error": "acl_denied"})
+                return self._json(200, {"node_id": node_id, "peers": self.collab_hub.list_peers(node_id)})
+
+        if path.startswith("/api/drive/") and path.endswith("/peek") and norm_method == "GET":
+            segs = [unquote(s) for s in path.split("/") if s]
+            if len(segs) == 4:
+                node_id = segs[2]
+                try:
+                    peek_data = build_drive_node_quick_peek(self.store, user, node_id)
+                except KeyError:
+                    return self._json(404, {"error": "node_not_found"})
+                except PermissionError:
+                    return self._json(403, {"error": "acl_denied"})
+                return self._json(200, peek_data)
+
+        if path.startswith("/market/drive/") and norm_method in ("GET", "POST"):
+            drv_segs = [unquote(s) for s in path[len("/market/drive/") :].strip("/").split("/") if s]
+            if len(drv_segs) == 1 and norm_method == "GET":
+                node_id = drv_segs[0]
+                node = get_archive_node(self.store, node_id, include_content=True)
+                if node is None:
+                    return self._error(404, "요청한 아카이브 파일 또는 폴더를 찾을 수 없습니다.", user, display_name, csrf_token, reauth_fresh)
+                acc = resolve_node_access(self.store, user, node_id)
+                if not acc:
+                    self.store.log_audit(user.user_id, "drive_view", "archive_node", node_id, "deny:acl_denied", {})
+                    return self._error(403, "이 자료는 소유자 및 공유 권한을 부여받은 사용자만 열람할 수 있습니다.", user, display_name, csrf_token, reauth_fresh)
+                if str(node["node_kind"]) == "folder":
+                    return self._redirect(f"/market/drive?folder={quote(node_id)}", status=302)
+
+                can_share_node = acc == "owner" or user.role == Role.SUPER_ADMIN
+                node_banner: str | None = None
+                if qs.get("uploaded"):
+                    node_banner = "원본 파일이 아카이빙되어 최초 원본 스냅샷(v1)과 함께 인앱 뷰어·편집기로 열렸습니다."
+                elif qs.get("created"):
+                    node_banner = "새 문서가 생성되었습니다. 내용을 입력한 뒤 저장하세요."
+                elif qs.get("saved"):
+                    node_banner = "변경사항이 새 버전으로 저장되었습니다 (최초 원본 스냅샷은 언제든 복원 가능합니다)."
+                elif qs.get("restored"):
+                    node_banner = "선택한 이전 버전 스냅샷으로 복원되었습니다."
+                elif qs.get("cloned"):
+                    node_banner = "원본을 보존한 새 사본 파일이 생성되었습니다."
+                elif qs.get("renamed"):
+                    node_banner = "파일 이름이 변경되었습니다."
+                elif qs.get("shared"):
+                    node_banner = "공유 범위 및 열람·편집 권한 설정이 저장되었습니다."
+
+                record_drive_node_recent(self.store, user, node_id)
+                return self._html(
+                    200,
+                    render_drive_file_editor_page(
+                        user=user,
+                        display_name=display_name,
+                        csrf_token=csrf_token,
+                        reauth_fresh=reauth_fresh,
+                        node=node,
+                        access_level=acc,
+                        ancestors=get_node_ancestors(self.store, node_id),
+                        revisions=list_node_revisions(self.store, node_id),
+                        permissions=list_node_permissions(self.store, node_id) if can_share_node else [],
+                        candidate_users=(
+                            [u for u in self.store.list_users() if str(u.get("user_id")) != user.user_id]
+                            if can_share_node
+                            else []
+                        ),
+                        departments=list_departments(self.store),
+                        sibling_nodes=list_sibling_drive_nodes(self.store, user, node),
+                        is_pinned=is_drive_node_pinned(self.store, user.user_id, node_id),
+                        banner_message=node_banner,
+                    ),
+                )
+
+            if len(drv_segs) == 2 and drv_segs[1] == "pin" and norm_method == "POST":
+                node_id = drv_segs[0]
+                wants_json = "application/json" in (_get_header(req_headers, "Accept") or "")
+                try:
+                    pinned = toggle_drive_node_pin(self.store, user, node_id)
+                except KeyError:
+                    return self._json(404, {"ok": False, "error": "node_not_found"}) if wants_json else self._error(404, "항목을 찾을 수 없습니다.", user, display_name, csrf_token, reauth_fresh)
+                except PermissionError:
+                    return self._json(403, {"ok": False, "error": "acl_denied"}) if wants_json else self._error(403, "접근 권한이 없습니다.", user, display_name, csrf_token, reauth_fresh)
+                if wants_json:
+                    return self._json(200, {"ok": True, "node_id": node_id, "pinned": pinned})
+                next_url = form_data.get("next", "").strip()
+                if not next_url.startswith("/") or next_url.startswith("//"):
+                    next_url = f"/market/drive/{quote(node_id)}"
+                return self._redirect(next_url, status=303)
+
+            if len(drv_segs) == 2 and drv_segs[1] == "promote-sheet" and norm_method == "POST":
+                node_id = drv_segs[0]
+                wants_json = "application/json" in (_get_header(req_headers, "Accept") or "")
+                if user.role in (Role.INVESTOR, Role.EXTERNAL_PARTNER):
+                    return self._json(403, {"ok": False, "error": "forbidden"}) if wants_json else self._error(403, "내부 구성원만 발행할 수 있습니다.", user, display_name, csrf_token, reauth_fresh)
+                node = get_archive_node(self.store, node_id, include_content=True)
+                if node is None or str(node["node_kind"]) != "workbook":
+                    return self._json(404, {"ok": False, "error": "workbook_not_found"}) if wants_json else self._error(404, "엑셀 워크북을 찾을 수 없습니다.", user, display_name, csrf_token, reauth_fresh)
+                if not resolve_node_access(self.store, user, node_id):
+                    return self._json(403, {"ok": False, "error": "acl_denied"}) if wants_json else self._error(403, "열람 권한이 없습니다.", user, display_name, csrf_token, reauth_fresh)
+                sheets = (node.get("content") or {}).get("sheets") or []
+                if not sheets:
+                    return self._json(400, {"ok": False, "error": "empty_sheets"}) if wants_json else self._error(400, "시트가 비어 있습니다.", user, display_name, csrf_token, reauth_fresh)
+                try:
+                    sh_idx = max(0, min(int(form_data.get("sheet_idx", "0") or "0"), len(sheets) - 1))
+                except ValueError:
+                    sh_idx = 0
+                sh_obj = sheets[sh_idx]
+                sh_name = str(sh_obj.get("name") or f"Sheet{sh_idx + 1}")
+                sh_rows = [r for r in (sh_obj.get("rows") or []) if isinstance(r, list) and any(str(c or "").strip() for c in r)]
+                if not sh_rows:
+                    return self._json(400, {"ok": False, "error": "empty_rows"}) if wants_json else self._error(400, "시트에 유효한 행이 없습니다.", user, display_name, csrf_token, reauth_fresh)
+                try:
+                    hdr_1 = int(form_data.get("header_row", "0") or "0")
+                except ValueError:
+                    hdr_1 = 0
+                if hdr_1 > 0:
+                    hdr_idx = max(0, min(hdr_1 - 1, len(sh_rows) - 1))
+                else:
+                    hdr_idx = 0
+                    for ri, rr in enumerate(sh_rows[:12]):
+                        if sum(1 for c in rr if str(c or "").strip()) >= 2:
+                            hdr_idx = ri
+                            break
+                hdr_row = sh_rows[hdr_idx]
+                col_n = max(len(r) for r in sh_rows[hdr_idx:])
+                clean_hdrs = [
+                    str(hdr_row[ci] if ci < len(hdr_row) else "").strip() or f"col_{ci + 1}"
+                    for ci in range(col_n)
+                ]
+                import csv as _csv
+                import io as _io
+                buf_csv = _io.StringIO()
+                w_csv = _csv.writer(buf_csv)
+                w_csv.writerow(clean_hdrs)
+                for dr in sh_rows[hdr_idx + 1 :]:
+                    padded = [str(dr[ci] if ci < len(dr) and dr[ci] is not None else "") for ci in range(col_n)]
+                    if any(x.strip() for x in padded):
+                        w_csv.writerow(padded)
+                custom_title = form_data.get("custom_title", "").strip() or f"{Path(str(node['name'])).stem} ({sh_name})"
+                ok_ing, msg_ing, meta_ing = ingest_structured_upload(
+                    self.store,
+                    self.paths,
+                    user,
+                    contracts_dir=self.contracts_dir,
+                    contract_id="custom_table",
+                    filename=f"{sh_name}.csv",
+                    raw_bytes=buf_csv.getvalue().encode("utf-8"),
+                    phi_salt=self.phi_salt,
+                    custom_title=custom_title,
+                    custom_summary=f"폴더 자료함 '{node['name']}' [{sh_name}] 시트에서 발행된 정형 테이블",
+                    category_code=form_data.get("category_code", "").strip() or "strategy_ir",
+                    owner_dept_code=form_data.get("owner_dept_code", "").strip() or "strategy",
+                    source_channel="폴더 자료함 · 시트 발행",
+                    refresh_cycle="수시",
+                    tags_raw="시트발행,인앱엑셀",
+                )
+                if not ok_ing:
+                    return self._json(400, {"ok": False, "error": msg_ing}) if wants_json else self._error(400, msg_ing, user, display_name, csrf_token, reauth_fresh)
+                ds_id = str(meta_ing["dataset_id"])
+                if wants_json:
+                    return self._json(200, {"ok": True, "dataset_id": ds_id, "redirect": f"/market/{ds_id}"})
+                return self._redirect(f"/market/{quote(ds_id)}?created=1", status=303)
+
+            if len(drv_segs) == 2 and drv_segs[1] == "convert-md" and norm_method == "POST":
+                node_id = drv_segs[0]
+                try:
+                    new_doc = convert_binary_node_to_document(
+                        self.store,
+                        self.paths,
+                        user,
+                        node_id=node_id,
+                    )
+                except KeyError:
+                    return self._error(404, "변환할 파일을 찾을 수 없습니다.", user, display_name, csrf_token, reauth_fresh)
+                except PermissionError:
+                    return self._error(403, "문서 변환은 편집자(Editor/Owner) 권한이 필요합니다.", user, display_name, csrf_token, reauth_fresh)
+                except ValueError as exc:
+                    return self._error(400, f"문서 변환 오류: {exc}", user, display_name, csrf_token, reauth_fresh)
+                return self._redirect(f"/market/drive/{quote(str(new_doc['id']))}?created=1", status=303)
+
+            if len(drv_segs) == 2 and drv_segs[1] == "save" and norm_method == "POST":
+                node_id = drv_segs[0]
+                wants_json = "application/json" in (_get_header(req_headers, "Accept") or "")
+                try:
+                    if form_data.get("editor_mode") == "document":
+                        new_content: dict[str, Any] = {"body": form_data.get("doc_body", "")}
+                    elif json_data and isinstance(json_data.get("content"), dict):
+                        new_content = json_data["content"]
+                    else:
+                        new_content = json.loads(form_data.get("content_json", "{}") or "{}")
+                        if not isinstance(new_content, dict):
+                            raise ValueError("invalid_content_json")
+                    raw_bv = form_data.get("base_version", "").strip()
+                    base_ver = int(raw_bv) if raw_bv.isdigit() else None
+                    saved_node = save_drive_node_content(
+                        self.store,
+                        user,
+                        node_id=node_id,
+                        new_name=form_data.get("name", ""),
+                        new_content=new_content,
+                        change_note=form_data.get("change_note", ""),
+                        base_version=base_ver,
+                    )
+                    self.collab_hub.notify_saved(node_id, int(saved_node.get("current_version") or 1), user.user_id)
+                except KeyError:
+                    return self._json(404, {"ok": False, "error": "node_not_found"}) if wants_json else self._error(404, "저장할 파일을 찾을 수 없습니다.", user, display_name, csrf_token, reauth_fresh)
+                except PermissionError:
+                    return self._json(403, {"ok": False, "error": "editor_required"}) if wants_json else self._error(403, "이 파일을 수정할 편집자(Editor/Owner) 권한이 없습니다.", user, display_name, csrf_token, reauth_fresh)
+                except (ValueError, json.JSONDecodeError) as exc:
+                    err_str = str(exc)
+                    if err_str.startswith("version_conflict:"):
+                        return (
+                            self._json(409, {"ok": False, "error": "version_conflict"})
+                            if wants_json
+                            else self._error(
+                                409,
+                                "다른 사용자가 먼저 새 버전을 저장했습니다. 페이지를 새로고침하여 최신본을 확인하거나 '사본 복제'로 저장해 주세요.",
+                                user,
+                                display_name,
+                                csrf_token,
+                                reauth_fresh,
+                            )
+                        )
+                    return self._json(400, {"ok": False, "error": str(exc)}) if wants_json else self._error(400, f"저장 데이터 검증 오류: {exc}", user, display_name, csrf_token, reauth_fresh)
+                if wants_json:
+                    return self._json(
+                        200,
+                        {
+                            "ok": True,
+                            "node_id": node_id,
+                            "name": str(saved_node["name"]),
+                            "version_no": int(saved_node.get("current_version") or 1),
+                            "updated_at": str(saved_node.get("updated_at") or ""),
+                        },
+                    )
+                return self._redirect(f"/market/drive/{quote(node_id)}?saved=1", status=303)
+
+            if len(drv_segs) == 2 and drv_segs[1] == "restore" and norm_method == "POST":
+                node_id = drv_segs[0]
+                try:
+                    restore_drive_node_revision(
+                        self.store,
+                        user,
+                        node_id=node_id,
+                        revision_id=form_data.get("revision_id", ""),
+                    )
+                except KeyError:
+                    return self._error(404, "복원할 버전 스냅샷을 찾을 수 없습니다.", user, display_name, csrf_token, reauth_fresh)
+                except PermissionError:
+                    return self._error(403, "버전 복원은 편집자(Editor/Owner) 권한이 필요합니다.", user, display_name, csrf_token, reauth_fresh)
+                except ValueError as exc:
+                    return self._error(400, f"버전 복원 오류: {exc}", user, display_name, csrf_token, reauth_fresh)
+                return self._redirect(f"/market/drive/{quote(node_id)}?restored=1", status=303)
+
+            if len(drv_segs) == 2 and drv_segs[1] == "clone" and norm_method == "POST":
+                node_id = drv_segs[0]
+                try:
+                    cloned = clone_drive_node(
+                        self.store,
+                        user,
+                        node_id=node_id,
+                        target_parent_id=form_data.get("target_parent_id", ""),
+                        new_name=form_data.get("new_name", ""),
+                    )
+                except KeyError:
+                    return self._error(404, "복제할 원본 파일을 찾을 수 없습니다.", user, display_name, csrf_token, reauth_fresh)
+                except PermissionError:
+                    return self._error(403, "이 파일을 복제할 열람 권한이 없습니다.", user, display_name, csrf_token, reauth_fresh)
+                return self._redirect(f"/market/drive/{quote(str(cloned['id']))}?cloned=1", status=303)
+
+            if len(drv_segs) == 2 and drv_segs[1] == "share" and norm_method == "POST":
+                node_id = drv_segs[0]
+                try:
+                    days_val = int(form_data.get("days", "0") or "0")
+                except ValueError:
+                    days_val = 0
+                try:
+                    update_node_sharing(
+                        self.store,
+                        user,
+                        node_id=node_id,
+                        visibility=form_data.get("visibility", ""),
+                        dept_code=form_data.get("dept_code", ""),
+                        subject_type=form_data.get("subject_type", ""),
+                        subject_id=form_data.get("subject_id", ""),
+                        access_level=form_data.get("access_level", ""),
+                        days=days_val,
+                        note=form_data.get("note", ""),
+                        revoke_subject_type=form_data.get("revoke_subject_type", ""),
+                        revoke_subject_id=form_data.get("revoke_subject_id", ""),
+                    )
+                except KeyError:
+                    return self._error(404, "공유 설정할 대상을 찾을 수 없습니다.", user, display_name, csrf_token, reauth_fresh)
+                except PermissionError:
+                    return self._error(403, "공유 및 권한 관리는 소유자(Owner)만 변경할 수 있습니다.", user, display_name, csrf_token, reauth_fresh)
+                next_url = form_data.get("next", f"/market/drive/{quote(node_id)}")
+                if not _is_safe_local_next(next_url):
+                    next_url = f"/market/drive/{quote(node_id)}"
+                sep = "&" if "?" in next_url else "?"
+                return self._redirect(f"{next_url}{sep}shared=1", status=303)
+
+            if len(drv_segs) == 2 and drv_segs[1] == "rename" and norm_method == "POST":
+                node_id = drv_segs[0]
+                raw_sum = form_data.get("summary")
+                try:
+                    rename_drive_node(
+                        self.store,
+                        user,
+                        node_id=node_id,
+                        new_name=form_data.get("name", ""),
+                        new_summary=raw_sum if raw_sum is not None else None,
+                    )
+                except KeyError:
+                    return self._error(404, "이름을 변경할 대상을 찾을 수 없습니다.", user, display_name, csrf_token, reauth_fresh)
+                except PermissionError:
+                    return self._error(403, "이름 변경은 편집자(Editor/Owner) 권한이 필요합니다.", user, display_name, csrf_token, reauth_fresh)
+                except ValueError as exc:
+                    return self._error(400, f"이름 변경 오류: {exc}", user, display_name, csrf_token, reauth_fresh)
+                next_url = form_data.get("next", "/market/drive")
+                if not _is_safe_local_next(next_url):
+                    next_url = "/market/drive"
+                sep = "&" if "?" in next_url else "?"
+                return self._redirect(f"{next_url}{sep}renamed=1", status=303)
+
+            if len(drv_segs) == 2 and drv_segs[1] == "raw" and norm_method == "GET":
+                node_id = drv_segs[0]
+                acc = resolve_node_access(self.store, user, node_id)
+                if not acc:
+                    self.store.log_audit(user.user_id, "drive_raw", "archive_node", node_id, "deny:acl_denied", {})
+                    return self._error(403, "이 파일에 대한 열람 권한이 없습니다.", user, display_name, csrf_token, reauth_fresh)
+                try:
+                    node_obj, raw_bytes = load_drive_node_raw_bytes(self.store, self.paths, node_id)
+                except KeyError:
+                    return self._error(404, "요청한 파일을 찾을 수 없습니다.", user, display_name, csrf_token, reauth_fresh)
+                kind_n = str(node_obj["node_kind"])
+                is_inline = kind_n in ("pdf", "image") and qs.get("download", ["0"])[0] != "1"
+                disp = "inline" if is_inline else "attachment"
+                fname = str(node_obj["name"]) or f"archive_{node_id}"
+                ascii_name = re.sub(r"[^A-Za-z0-9._-]+", "_", fname).strip("_") or f"archive_{node_id}"
+                utf8_quoted = quote(fname)
+                hdrs = _security_headers()
+                if is_inline:
+                    hdrs["X-Frame-Options"] = "SAMEORIGIN"
+                    hdrs["Content-Security-Policy"] = STRICT_CSP.replace("frame-ancestors 'none'", "frame-ancestors 'self'")
+                hdrs["Content-Disposition"] = f"{disp}; filename=\"{ascii_name}\"; filename*=UTF-8''{utf8_quoted}"
+                ctype_out = str(node_obj.get("mime_type") or "application/octet-stream")
+                self.store.log_audit(user.user_id, "drive_raw", "archive_node", node_id, f"allow:{disp}", {"kind": kind_n})
+                return WebResponse(200, ctype_out, raw_bytes, hdrs)
+
+            if len(drv_segs) == 2 and drv_segs[1] == "export" and norm_method == "GET":
+                node_id = drv_segs[0]
+                node = get_archive_node(self.store, node_id, include_content=True)
+                if node is None or str(node["node_kind"]) == "folder":
+                    return self._error(404, "다운로드할 파일을 찾을 수 없습니다.", user, display_name, csrf_token, reauth_fresh)
+                acc = resolve_node_access(self.store, user, node_id)
+                if not acc:
+                    self.store.log_audit(user.user_id, "drive_export", "archive_node", node_id, "deny:acl_denied", {})
+                    return self._error(403, "이 파일을 다운로드할 권한이 없습니다.", user, display_name, csrf_token, reauth_fresh)
+
+                kind_n = str(node["node_kind"])
+                default_fmt = "xlsx" if kind_n == "workbook" else "md"
+                fmt = qs.get("format", [default_fmt])[0].strip().lower()
+                content_obj = node.get("content") or {}
+                try:
+                    if fmt == "xlsx" and kind_n == "workbook":
+                        ext_out = "xlsx"
+                        ctype_out = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                        raw_out = export_workbook_to_xlsx_bytes(content_obj)
+                    elif fmt == "csv" and kind_n == "workbook":
+                        try:
+                            sh_idx = int(qs.get("sheet", ["0"])[0] or "0")
+                        except ValueError:
+                            sh_idx = 0
+                        ext_out = "csv"
+                        ctype_out = "text/csv; charset=utf-8"
+                        raw_out = export_workbook_sheet_to_csv_bytes(content_obj, sheet_index=sh_idx)
+                    else:
+                        ext_out = "md"
+                        ctype_out = "text/markdown; charset=utf-8"
+                        raw_out = export_node_to_markdown_bytes(node, content_obj)
+                except ValueError as exc:
+                    return self._error(400, f"파일 추출 검증 오류: {exc}", user, display_name, csrf_token, reauth_fresh)
+
+                stem = Path(str(node["name"])).stem or f"archive_{node_id}"
+                ascii_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", stem).strip("_") or f"archive_{node_id}"
+                ascii_name = f"{ascii_stem}.{ext_out}"
+                utf8_quoted = quote(f"{stem}.{ext_out}")
+                hdrs = _security_headers()
+                hdrs["Content-Disposition"] = f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{utf8_quoted}"
+                self.store.log_audit(
+                    user.user_id,
+                    "drive_export",
+                    "archive_node",
+                    node_id,
+                    "allow:exported",
+                    {"format": ext_out, "bytes": len(raw_out)},
+                )
+                return WebResponse(200, ctype_out, raw_out, hdrs)
+
+            return self._error(404, "지원하지 않는 폴더 자료함 경로입니다.", user, display_name, csrf_token, reauth_fresh)
+
+        if path.startswith("/market/") and norm_method in ("GET", "POST"):
+            tail = path[len("/market/") :].strip("/")
+            segs = [s for s in tail.split("/") if s]
+            if len(segs) == 2 and segs[1] == "pin" and norm_method == "POST":
+                ds_id = segs[0]
+                try:
+                    toggle_dataset_pin(self.store, user, ds_id)
+                except KeyError:
+                    return self._error(404, "데이터셋을 찾을 수 없습니다.", user, display_name, csrf_token, reauth_fresh)
+                except PermissionError:
+                    return self._error(403, "데이터셋 접근 권한이 없습니다.", user, display_name, csrf_token, reauth_fresh)
+                next_url = form_data.get("next", "/market")
+                if not _is_safe_local_next(next_url):
+                    next_url = "/market"
+                return self._redirect(next_url, status=303)
+
+            if len(segs) == 2 and segs[1] == "classify" and norm_method == "POST":
+                ds_id = segs[0]
+                try:
+                    update_dataset_classification(
+                        self.store,
+                        user,
+                        dataset_id=ds_id,
+                        title=form_data.get("title", ""),
+                        summary=form_data.get("summary", ""),
+                        category_code=form_data.get("category_code", ""),
+                        owner_dept_code=form_data.get("owner_dept_code", ""),
+                        source_channel=form_data.get("source_channel", ""),
+                        refresh_cycle=form_data.get("refresh_cycle", ""),
+                        tags_raw=form_data.get("tags", ""),
+                        lifecycle_status=form_data.get("lifecycle_status", ""),
+                    )
+                except KeyError:
+                    return self._error(404, "데이터셋을 찾을 수 없습니다.", user, display_name, csrf_token, reauth_fresh)
+                except PermissionError:
+                    return self._error(403, "분류 및 메타데이터 편집 권한이 없습니다.", user, display_name, csrf_token, reauth_fresh)
+                next_url = form_data.get("next", f"/market/{ds_id}")
+                if not _is_safe_local_next(next_url):
+                    next_url = f"/market/{ds_id}"
+                sep = "&" if "?" in next_url else "?"
+                return self._redirect(f"{next_url}{sep}classified=1", status=303)
+
+            if len(segs) == 2 and segs[1] == "export" and norm_method == "GET":
+                ds_id = segs[0]
+                try:
+                    ctype_out, dl_name, raw_out = export_dataset_slice(
+                        self.store,
+                        user,
+                        ds_id,
+                        contracts_dir=self.contracts_dir,
+                        export_format=qs.get("format", ["csv"])[0],
+                        entity_id=qs.get("entity_id", [""])[0],
+                        date_from=qs.get("date_from", [""])[0],
+                        date_to=qs.get("date_to", [""])[0],
+                        provider_code=qs.get("provider_code", [""])[0],
+                        query=qs.get("q", [""])[0],
+                        source_type=qs.get("source_type", ["all"])[0],
+                        dept_code=qs.get("dept_code", ["all"])[0],
+                        only_decisions=qs.get("only_decisions", [""])[0] in ("1", "true", "yes"),
+                    )
+                except KeyError:
+                    return self._error(404, "데이터셋을 찾을 수 없습니다.", user, display_name, csrf_token, reauth_fresh)
+                except PermissionError:
+                    return self._error(403, "해당 데이터셋 추출 권한이 없습니다.", user, display_name, csrf_token, reauth_fresh)
+                except ValueError as exc:
+                    return self._error(400, f"추출 요청 오류: {exc}", user, display_name, csrf_token, reauth_fresh)
+                hdrs = _security_headers()
+                hdrs["Content-Disposition"] = f'attachment; filename="{dl_name}"'
+                return WebResponse(200, ctype_out, raw_out, hdrs)
+
+            if len(segs) == 2 and segs[1] == "grant" and norm_method == "POST":
+                ds_id = segs[0]
+                try:
+                    grant_dataset_access(
+                        self.store,
+                        user,
+                        dataset_id=ds_id,
+                        target_user_id=form_data.get("target_user_id", ""),
+                        days=int(form_data.get("days", "7") or "7"),
+                        note=form_data.get("note", ""),
+                    )
+                except KeyError:
+                    return self._error(404, "대상 데이터셋 또는 사용자를 찾을 수 없습니다.", user, display_name, csrf_token, reauth_fresh)
+                except PermissionError:
+                    return self._error(403, "데이터셋 열람 권한 부여는 관리자/경영진만 수행할 수 있습니다.", user, display_name, csrf_token, reauth_fresh)
+                except ValueError:
+                    return self._error(400, "유효 기간 입력값이 올바르지 않습니다.", user, display_name, csrf_token, reauth_fresh)
+                return self._redirect(f"/market/{ds_id}?granted=1", status=303)
+
+            if len(segs) == 3 and segs[1] == "rows" and segs[2] == "save" and norm_method == "POST":
+                ds_id = segs[0]
+                try:
+                    wb_payload = json.loads(form_data.get("content_json", "{}") or "{}")
+                    if not isinstance(wb_payload, dict):
+                        raise ValueError("invalid_workbook_payload")
+                    save_custom_dataset_rows(
+                        self.store,
+                        user,
+                        dataset_id=ds_id,
+                        workbook_payload=wb_payload,
+                        phi_salt=self.phi_salt,
+                    )
+                except KeyError:
+                    return self._error(404, "수정할 사용자 정의 테이블을 찾을 수 없습니다.", user, display_name, csrf_token, reauth_fresh)
+                except PermissionError:
+                    return self._error(403, "테이블 직접 편집 권한이 없습니다.", user, display_name, csrf_token, reauth_fresh)
+                except (ValueError, json.JSONDecodeError) as exc:
+                    return self._error(400, f"테이블 저장 검증 오류: {exc}", user, display_name, csrf_token, reauth_fresh)
+                return self._redirect(f"/market/{ds_id}?rows_saved=1", status=303)
+
+            if len(segs) == 1 and segs[0] not in ("collect", "templates", "categories", "drive") and norm_method == "GET":
+                ds_id = segs[0]
+                legacy_gdrive_redirects = {
+                    "ds_gdrive_strategy_index": "/market/drive?folder=fld_ref_planning_docs",
+                    "ds_gdrive_ir_hospital_kpi": "/market/drive/fil_ref_200_hospital_kpi",
+                    "ds_gdrive_maestro_kpi_dict": "/market/drive/fil_ref_190_kpi_dict",
+                    "ds_gdrive_investor_ir_log": "/market/drive/fil_ref_204_investor_ir",
+                    "ds_gdrive_strategy_docs": "/market/drive?folder=fld_ref_planning_docs",
+                }
+                if ds_id in legacy_gdrive_redirects:
+                    return self._redirect(legacy_gdrive_redirects[ds_id], status=302)
+                ds = get_market_dataset(self.store, ds_id)
+                if ds is None:
+                    return self._error(404, "요청한 데이터셋을 찾을 수 없습니다.", user, display_name, csrf_token, reauth_fresh)
+
+                banner_msg: str | None = None
+                if qs.get("ingested"):
+                    banner_msg = "새 정형 데이터가 PHI 가명화 및 검증을 통과해 데이터 마켓에 즉시 반영되었습니다."
+                elif qs.get("granted"):
+                    banner_msg = "한시 열람 권한(Grant)이 발급되어 감사 로그에 기록되었습니다."
+                elif qs.get("classified"):
+                    banner_msg = "데이터셋 분류·담당 부서·태그 정보가 저장되었습니다."
+                elif qs.get("rows_saved"):
+                    banner_msg = "엑셀형 직접 편집 내용이 PHI 스캔을 통과해 데이터셋에 즉시 저장되었습니다."
+
+                candidate_users = (
+                    [u for u in self.store.list_users() if str(u.get("user_id")) != user.user_id]
+                    if user.role in (Role.SUPER_ADMIN, Role.EXECUTIVE)
+                    else []
+                )
+                all_cats = list_market_categories(self.store, include_archived=True)
+                all_depts = list_departments(self.store)
+                can_tax = user.role in (Role.SUPER_ADMIN, Role.EXECUTIVE, Role.HQ_MANAGER, Role.CLINIC_LEAD)
+                with self.store.connection() as conn:
+                    is_pinned = (
+                        conn.execute(
+                            "SELECT 1 FROM market_user_pins WHERE user_id = :u AND dataset_id = :d",
+                            {"u": user.user_id, "d": ds_id},
+                        ).fetchone()
+                        is not None
+                    )
+                try:
+                    kind = str(ds["dataset_kind"])
+                    if kind == "structured_table":
+                        try:
+                            page_num = int(qs.get("page", ["1"])[0] or "1")
+                        except ValueError:
+                            page_num = 1
+                        try:
+                            per_num = int(qs.get("per_page", ["25"])[0] or "25")
+                        except ValueError:
+                            per_num = 25
+                        exp = query_structured_explorer(
+                            self.store,
+                            user,
+                            ds_id,
+                            contracts_dir=self.contracts_dir,
+                            entity_id=qs.get("entity_id", [""])[0],
+                            date_from=qs.get("date_from", [""])[0],
+                            date_to=qs.get("date_to", [""])[0],
+                            provider_code=qs.get("provider_code", [""])[0],
+                            query=qs.get("q", [""])[0],
+                            sort_by=qs.get("sort_by", [""])[0],
+                            sort_dir=qs.get("sort_dir", ["desc"])[0],
+                            page=page_num,
+                            per_page=per_num,
+                            metric_col=qs.get("metric", [""])[0],
+                        )
+                        has_row_filter = any(
+                            bool(qs.get(k, [""])[0].strip())
+                            for k in ("entity_id", "date_from", "date_to", "provider_code", "q")
+                        )
+                        editable_wb: dict[str, Any] | None = None
+                        if str(ds.get("contract_id")) == "custom_table" and can_tax and not has_row_filter:
+                            try:
+                                editable_wb = fetch_custom_dataset_sheet_payload(self.store, user, ds_id)
+                            except (KeyError, PermissionError):
+                                editable_wb = None
+                        record_dataset_view(self.store, user, ds_id)
+                        return self._html(
+                            200,
+                            render_structured_explorer_page(
+                                user=user,
+                                display_name=display_name,
+                                csrf_token=csrf_token,
+                                reauth_fresh=reauth_fresh,
+                                explorer=exp,
+                                candidate_users=candidate_users,
+                                categories=all_cats,
+                                departments=all_depts,
+                                is_pinned=is_pinned,
+                                can_manage_taxonomy=can_tax,
+                                editable_workbook=editable_wb,
+                                banner_message=banner_msg,
+                            ),
+                        )
+                    if kind == "wiki_collection":
+                        col = query_collection_explorer(
+                            self.store,
+                            user,
+                            ds_id,
+                            query=qs.get("q", [""])[0],
+                            source_type=qs.get("source_type", ["all"])[0],
+                            dept_code=qs.get("dept_code", ["all"])[0],
+                            selected_doc_id=qs.get("doc", [""])[0],
+                        )
+                        record_dataset_view(self.store, user, ds_id)
+                        return self._html(
+                            200,
+                            render_wiki_explorer_page(
+                                user=user,
+                                display_name=display_name,
+                                csrf_token=csrf_token,
+                                reauth_fresh=reauth_fresh,
+                                explorer=col,
+                                departments=all_depts,
+                                candidate_users=candidate_users,
+                                categories=all_cats,
+                                is_pinned=is_pinned,
+                                can_manage_taxonomy=can_tax,
+                                banner_message=banner_msg,
+                            ),
+                        )
+                    col = query_collection_explorer(
+                        self.store,
+                        user,
+                        ds_id,
+                        query=qs.get("q", [""])[0],
+                        only_decisions=qs.get("only_decisions", [""])[0] in ("1", "true", "yes"),
+                    )
+                    record_dataset_view(self.store, user, ds_id)
+                    return self._html(
+                        200,
+                        render_chat_explorer_page(
+                            user=user,
+                            display_name=display_name,
+                            csrf_token=csrf_token,
+                            reauth_fresh=reauth_fresh,
+                            explorer=col,
+                            candidate_users=candidate_users,
+                            categories=all_cats,
+                            departments=all_depts,
+                            is_pinned=is_pinned,
+                            can_manage_taxonomy=can_tax,
+                            banner_message=banner_msg,
+                        ),
+                    )
+                except PermissionError:
+                    return self._error(403, "해당 데이터셋 열람 권한이 없습니다. 관리자에게 한시 권한 부여를 요청해 주세요.", user, display_name, csrf_token, reauth_fresh)
 
         if path == "/reauth" and norm_method == "POST":
             ok = self.store.mark_reauth(str(raw_token), form_data.get("password", ""))
             next_path = form_data.get("next", "/archive")
-            if not next_path.startswith("/") or next_path.startswith("//"):
+            if not _is_safe_local_next(next_path):
                 next_path = "/archive"
             if not ok:
                 return self._error(401, "비밀번호 확인에 실패했습니다.", user, display_name, csrf_token, reauth_fresh)
@@ -616,6 +1740,26 @@ class MoaWebApp:
                 return self._error(403, "부서별 자료 수집기 접근 권한이 없습니다.", user, display_name, csrf_token, reauth_fresh)
             return self._render_collector_route(user, display_name, csrf_token, reauth_fresh, qs)
 
+        if path == "/collector/sync-all" and norm_method == "POST":
+            if user.role in (Role.INVESTOR, Role.EXTERNAL_PARTNER):
+                return self._error(403, "증분 동기화 실행 권한이 없습니다.", user, display_name, csrf_token, reauth_fresh)
+            sync_res = run_incremental_sync_cycle(
+                self.store,
+                self.paths,
+                actor_user_id=user.user_id,
+                phi_salt=self.phi_salt,
+                notion_transport=self.notion_transport,
+                telegram_transport=self.telegram_transport,
+            )
+            next_url = form_data.get("next", "/market/collect")
+            if not _is_safe_local_next(next_url):
+                next_url = "/market/collect"
+            sep = "&" if "?" in next_url else "?"
+            return self._redirect(
+                f"{next_url}{sep}synced_all=1&synced_cnt={sync_res['total_synced']}&skipped_cnt={sync_res['inbox_skipped']}",
+                status=303,
+            )
+
         if path == "/collector/departments" and norm_method == "POST":
             if user.role not in (Role.SUPER_ADMIN, Role.EXECUTIVE, Role.HQ_MANAGER):
                 return self._error(403, "부서 및 Notion 루트 설정 권한이 없습니다.", user, display_name, csrf_token, reauth_fresh)
@@ -624,6 +1768,21 @@ class MoaWebApp:
             domain = form_data.get("domain", "ops").strip().lower()
             default_entity_id = form_data.get("default_entity_id", "").strip() or None
             default_sens = form_data.get("default_sensitivity", Sensitivity.L3_INTERNAL.value).strip()
+            existing_dept = get_department(self.store, dept_code)
+            if (
+                default_sens in (Sensitivity.L0_BRONZE_PHI.value, Sensitivity.L1_CONFIDENTIAL.value)
+                or (existing_dept and str(existing_dept.get("default_sensitivity")) == Sensitivity.L1_CONFIDENTIAL.value)
+            ) and (user.role != Role.SUPER_ADMIN or not user.reauth_fresh):
+                return self._error(
+                    403,
+                    "대외비(L1) 부서 설정/변경은 최고관리자의 최근 재인증 후 가능합니다.",
+                    user,
+                    display_name,
+                    csrf_token,
+                    reauth_fresh,
+                )
+            if existing_dept and user.role == Role.HQ_MANAGER and str(existing_dept.get("default_sensitivity")) != default_sens:
+                return self._error(403, "본부 매니저는 부서 민감도 등급을 변경할 수 없습니다.", user, display_name, csrf_token, reauth_fresh)
             notion_root_raw = form_data.get("notion_root_id", "").strip()
             notion_root_label = form_data.get("notion_root_label", "").strip()
             raw_kw = form_data.get("exclude_keywords", "")
@@ -1483,6 +2642,14 @@ class MoaWebApp:
                     user, display_name, csrf_token, reauth_fresh, qs,
                     banner_message=f"사용자 생성 실패 ({code})", banner_kind="danger", status_code=status_c,
                 )
+            d_code = form_data.get("dept_code", "").strip().lower()
+            if d_code and form_data.get("auto_dept_folder", "1") == "1":
+                dept_obj = get_department(self.store, d_code)
+                d_name = str(dept_obj["dept_name"]) if dept_obj else d_code
+                try:
+                    ensure_department_shared_folder(self.store, dept_code=d_code, dept_name=d_name, owner_user_id=user.user_id)
+                except ValueError:
+                    pass
             return self._redirect("/users?created=1", status=303)
 
         if path == "/users/invite" and norm_method == "POST":
@@ -1547,6 +2714,14 @@ class MoaWebApp:
                         user, display_name, csrf_token, reauth_fresh, qs,
                         banner_message=f"사용자 수정 거부 ({code})", banner_kind="danger", status_code=status_c,
                     )
+                d_code = form_data.get("dept_code", "").strip().lower()
+                if d_code:
+                    dept_obj = get_department(self.store, d_code)
+                    d_name = str(dept_obj["dept_name"]) if dept_obj else d_code
+                    try:
+                        ensure_department_shared_folder(self.store, dept_code=d_code, dept_name=d_name, owner_user_id=user.user_id)
+                    except ValueError:
+                        pass
                 return self._redirect("/users?updated=1", status=303)
 
             if action_seg == "reset-password":
@@ -1599,11 +2774,15 @@ class MoaWebApp:
             sens = Sensitivity.L2_ENTITY_RESTRICTED if raw_sens == Sensitivity.L2_ENTITY_RESTRICTED.value else Sensitivity.L3_INTERNAL
             target_entity: str | None = None
             if sens == Sensitivity.L2_ENTITY_RESTRICTED:
-                if user.allowed_entities and "*" not in user.allowed_entities:
-                    target_entity = sorted(user.allowed_entities)[0]
-                else:
+                concrete_ents = sorted(e for e in user.allowed_entities if e != "*")
+                if concrete_ents:
+                    target_entity = concrete_ents[0]
+                elif user.role in (Role.SUPER_ADMIN, Role.EXECUTIVE):
                     target_entity = "KR_TU_GANGNAM"
-            item_id = f"upload_{abs(hash((user.user_id, title_val, body_val[:40]))) % 10**10}"
+                else:
+                    return self._error(403, "할당된 거점 법인 권한이 없습니다.", user, display_name, csrf_token, reauth_fresh)
+            upload_digest = hashlib.sha256(f"{user.user_id}:{title_val}:{body_val[:120]}".encode("utf-8")).hexdigest()[:12]
+            item_id = f"upload_{upload_digest}"
             ingest_raw_file(
                 self.store,
                 self.paths,
@@ -1658,12 +2837,44 @@ class MoaWebApp:
                 source_type=None if source == "all" else source,
                 log_zero_hit=True,
             )
-            return self._json(200, {"count": len(items), "items": items})
+            safe_items = [
+                {k: v for k, v in it.items() if k != "bronze_path"}
+                for it in items
+            ]
+            return self._json(200, {"count": len(safe_items), "items": safe_items})
 
         if path == "/reports" and norm_method == "GET":
             if user.role in (Role.INVESTOR, Role.EXTERNAL_PARTNER):
                 return self._error(403, "외부 투자자 또는 파트너는 내부 보고서에 접근할 수 없습니다.", user, display_name, csrf_token, reauth_fresh)
-            return self._render_reports_route(user, display_name, csrf_token, reauth_fresh, banner_message=qs.get("msg", [""])[0] or None)
+            rpt_banner = (
+                "데이터 마켓 최신 Silver 원장 기준으로 일일·월간 경영 보고서가 갱신되었습니다."
+                if qs.get("refreshed")
+                else (qs.get("msg", [""])[0] or None)
+            )
+            return self._render_reports_route(user, display_name, csrf_token, reauth_fresh, banner_message=rpt_banner)
+
+        if path == "/reports/refresh" and norm_method == "POST":
+            if user.role in (Role.INVESTOR, Role.EXTERNAL_PARTNER):
+                return self._error(403, "보고서 최신화 권한이 없습니다.", user, display_name, csrf_token, reauth_fresh)
+            with self.store.connection() as conn:
+                day_row = conn.execute("SELECT COALESCE(MAX(paid_date), '2026-04-29') AS p FROM silver_dental_billing").fetchone()
+                ent_rows = conn.execute("SELECT DISTINCT entity_id FROM silver_dental_billing ORDER BY entity_id").fetchall()
+                mon_row = conn.execute("SELECT COALESCE(MAX(report_month), '2026-04') AS p FROM silver_mso_monthly").fetchone()
+            latest_day = str(day_row["p"] or "2026-04-29") if day_row else "2026-04-29"
+            latest_month = str(mon_row["p"] or "2026-04") if mon_row else "2026-04"
+            entities = [str(r["entity_id"]) for r in ent_rows if str(r["entity_id"] or "").strip()] or ["KR_TU_GANGNAM"]
+            for ent in entities:
+                build_daily_flash_snapshot(self.store, period=latest_day, entity_id=ent)
+            build_monthly_board_snapshot(self.store, period=latest_month)
+            self.store.log_audit(
+                user.user_id,
+                "reports_refresh",
+                "report_snapshots",
+                latest_month,
+                "allow:refreshed_from_market",
+                {"daily_entities": entities, "period": latest_month},
+            )
+            return self._redirect("/reports?refreshed=1", status=303)
 
         if path == "/reports/feedback" and norm_method == "POST":
             if user.role in (Role.INVESTOR, Role.EXTERNAL_PARTNER):
@@ -1688,13 +2899,27 @@ class MoaWebApp:
             msg = "피드백 신호가 자가발전 큐에 등록되었습니다." if qs.get("saved") else (
                 "제안 심의 결과가 메모리에 반영되었습니다." if qs.get("decided") else None
             )
+            all_signals = list_signals(self.store)
+            all_proposals = list_proposals(self.store)
+            if user.role not in (Role.SUPER_ADMIN, Role.EXECUTIVE) and "*" not in user.allowed_domains:
+                signals = [
+                    s for s in all_signals
+                    if s.get("author_user_id") == user.user_id or str(s.get("domain") or "") in user.allowed_domains
+                ]
+                proposals = [
+                    p for p in all_proposals
+                    if str(p.get("domain") or "") in user.allowed_domains
+                ]
+            else:
+                signals = all_signals
+                proposals = all_proposals
             html_body = render_evolve_page(
                 user=user,
                 display_name=display_name,
                 csrf_token=csrf_token,
                 reauth_fresh=reauth_fresh,
-                signals=list_signals(self.store),
-                proposals=list_proposals(self.store),
+                signals=signals,
+                proposals=proposals,
                 memories=list_memories(self.store),
                 banner_message=msg,
             )
@@ -1802,17 +3027,19 @@ class MoaWebApp:
         if path == "/messenger/jandi-sim" and norm_method == "POST":
             if user.role in (Role.INVESTOR, Role.EXTERNAL_PARTNER):
                 return self._error(403, "잔디 시뮬레이션 실행 권한이 없습니다.", user, display_name, csrf_token, reauth_fresh)
+            sim_email = f"{user.user_id}@zeronate.local"
             handle_jandi_webhook(
                 self.store,
                 self.paths,
                 {
                     "topicId": form_data.get("topic_id", "topic_all_hands"),
-                    "writerEmail": form_data.get("external_user_id", f"{user.user_id}@zeronate.local"),
+                    "writerEmail": sim_email,
                     "text": form_data.get("text", ""),
                     "token": self.jandi_webhook_token or "",
                 },
                 salt=self.phi_salt,
                 expected_token=self.jandi_webhook_token,
+                allow_unsigned_local_sim=(os.environ.get("MOA_DEV_LOCALHOST", "1") == "1" and not self.jandi_webhook_token),
             )
             return self._redirect("/messenger?jandi=1", status=303)
 
@@ -1902,14 +3129,14 @@ class MoaWebApp:
         rec = self.store.get_user_record(uid)
         if rec and rec.get("must_change_password"):
             dest = "/account/change-password"
-        elif raw_next.startswith("/") and not raw_next.startswith("//") and raw_next != "/login":
+        elif _is_safe_local_next(raw_next) and raw_next != "/login":
             dest = raw_next
         elif principal and principal.role == Role.INVESTOR:
             dest = "/ir"
         elif principal and principal.role == Role.EXTERNAL_PARTNER:
             dest = "/archive"
         else:
-            dest = "/"
+            dest = "/market"
         hdrs = _security_headers()
         hdrs["Location"] = dest
         hdrs["Set-Cookie"] = _cookie_header(tokens["session_token"])
@@ -1938,7 +3165,7 @@ class MoaWebApp:
                 {"label": "전사 비급여 비중", "value": f"{dental_all['non_covered_ratio']:.1f}%", "sub": f"코호트 {dental_all['unique_patients']:,}명"},
                 {"label": "보유 현금성 자산", "value": f"₩{mso['cash_balance_krw']:,.0f}", "sub": f"연체 미수금 ₩{mso['ar_overdue_30d_krw']:,.0f}"},
             ]
-            chart_left_title = "최근 6기간 매출 · EBITDA 성장 추이"
+            chart_left_title = "단일 기간 매출 · EBITDA 비교 (AC)"
             chart_left_svg = render_growth_trajectory_svg(mso["revenue_krw"], mso["ebitda_krw"])
             chart_right_title = "MSO 월간 손익 및 현금 구조"
             chart_right_svg = render_mso_pl_svg(mso)
@@ -2021,12 +3248,27 @@ class MoaWebApp:
         ensure_default_departments(self.store)
         depts = list_departments(self.store)
         allowed_depts = [d for d in depts if _can_collect_for_department(user, d)]
+        allowed_dept_codes = {str(d["dept_code"]) for d in allowed_depts}
+        dept_map = {str(d["dept_code"]): d for d in depts}
         stats = get_collector_stats(self.store)
-        runs = list_collector_runs(self.store, limit=12)
+        raw_runs = list_collector_runs(self.store, limit=30)
+        runs = [r for r in raw_runs if str(r.get("dept_code")) in allowed_dept_codes][:12]
         active_run = None
         run_id_qs = qs.get("run", [""])[0].strip()
         if run_id_qs:
-            active_run = get_collector_run(self.store, run_id_qs)
+            candidate_run = get_collector_run(self.store, run_id_qs)
+            if candidate_run is not None:
+                c_dept = dept_map.get(str(candidate_run.get("dept_code")))
+                if c_dept is None or not _can_collect_for_department(user, c_dept):
+                    self.store.log_audit(
+                        user.user_id,
+                        "collector_run_read",
+                        "collector_run",
+                        run_id_qs,
+                        "deny:department_scope_mismatch",
+                    )
+                    return self._error(403, "해당 부서의 수집 실행 내역 열람 권한이 없습니다.", user, display_name, csrf_token, reauth_fresh)
+                active_run = candidate_run
 
         msg = banner_message
         if msg is None:
@@ -2062,17 +3304,23 @@ class MoaWebApp:
             display_name=display_name,
             csrf_token=csrf_token,
             reauth_fresh=reauth_fresh,
-            departments=depts,
+            departments=allowed_depts,
             collectable_departments=allowed_depts,
             stats=stats,
             runs=runs,
             active_run=active_run,
-            registry_items=registry_items,
+            registry_items=[
+                item for item in registry_items
+                if str(item.get("owner_dept_code")) in allowed_dept_codes
+            ],
             filter_dept=filter_dept,
             token_status=get_notion_token_status(self.paths),
             user_notion_connections=user_notion_conns,
             telegram_bot_status=get_telegram_bot_status(self.paths),
-            telegram_chats=list_telegram_chats(self.store),
+            telegram_chats=[
+                ch for ch in list_telegram_chats(self.store)
+                if not ch.get("dept_code") or str(ch.get("dept_code")) in allowed_dept_codes
+            ],
             user_telegram_connections=user_tg_conns,
             banner_message=msg,
             banner_kind=banner_kind,
@@ -2205,6 +3453,13 @@ class MoaWebApp:
                 visible_monthly = snap
                 break
 
+        accessible_ds = list_accessible_datasets(self.store, user, kind_filter="structured_table")
+        promoted_ds = [
+            d
+            for d in accessible_ds
+            if not d.get("is_drive_vault") and str(d.get("contract_id") or "") == "custom_table"
+        ]
+
         html_body = render_reports_page(
             user=user,
             display_name=display_name,
@@ -2212,6 +3467,7 @@ class MoaWebApp:
             reauth_fresh=reauth_fresh,
             daily_snapshot=visible_daily,
             monthly_snapshot=visible_monthly,
+            promoted_datasets=promoted_ds,
             banner_message=banner_message,
         )
         return self._html(200, html_body)
@@ -2314,12 +3570,29 @@ class MoaWebApp:
 def _make_handler(app: MoaWebApp) -> type[BaseHTTPRequestHandler]:
     class RequestHandler(BaseHTTPRequestHandler):
         def _dispatch(self, method: str) -> None:
-            length = int(self.headers.get("Content-Length", "0") or "0")
-            if length > MAX_UPLOAD_BYTES:
-                msg = b"Request payload exceeds maximum upload size (25MB)"
-                self.send_response(413)
+            raw_len = (self.headers.get("Content-Length") or "0").strip()
+            try:
+                length = int(raw_len)
+            except ValueError:
+                msg = b"Invalid Content-Length header"
+                hdrs = _security_headers()
+                self.send_response(400)
                 self.send_header("Content-Type", "text/plain; charset=utf-8")
                 self.send_header("Content-Length", str(len(msg)))
+                for k, v in hdrs.items():
+                    self.send_header(k, v)
+                self.end_headers()
+                self.wfile.write(msg)
+                return
+            if length < 0 or length > MAX_UPLOAD_BYTES:
+                msg = b"Request payload exceeds maximum upload size (100MB)"
+                status = 400 if length < 0 else 413
+                hdrs = _security_headers()
+                self.send_response(status)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Length", str(len(msg)))
+                for k, v in hdrs.items():
+                    self.send_header(k, v)
                 self.end_headers()
                 self.wfile.write(msg)
                 return
@@ -2336,7 +3609,54 @@ def _make_handler(app: MoaWebApp) -> type[BaseHTTPRequestHandler]:
                 self.wfile.write(resp.body)
 
         def do_GET(self) -> None:  # noqa: N802
+            upgrade = (self.headers.get("Upgrade") or "").strip().lower()
+            ws_path = urlparse(self.path).path or ""
+            if upgrade == "websocket" and ws_path.startswith("/ws/drive/"):
+                self._handle_drive_ws(ws_path[len("/ws/drive/") :].strip("/"))
+                return
             self._dispatch("GET")
+
+        def _handle_drive_ws(self, raw_node_id: str) -> None:
+            hdrs = {k: v for k, v in self.headers.items()}
+            if _is_cross_site_mutation(hdrs):
+                self.send_error(403, "Cross-site WebSocket blocked")
+                return
+            cookie_name = _session_cookie_name()
+            raw_token = _parse_cookie(hdrs, cookie_name)
+            session = app.store.get_session(raw_token)
+            if session is None or session.get("must_change_password"):
+                self.send_error(401, "Authentication required")
+                return
+            node_id = unquote(raw_node_id)
+            if not node_id or "/" in node_id:
+                self.send_error(400, "Invalid node id")
+                return
+            acc = resolve_node_access(app.store, session["user"], node_id)
+            if not acc:
+                self.send_error(403, "Access denied")
+                return
+            sec_key = (self.headers.get("Sec-WebSocket-Key") or "").strip()
+            if not sec_key:
+                self.send_error(400, "Missing Sec-WebSocket-Key")
+                return
+            accept_val = compute_ws_accept(sec_key)
+            resp_raw = (
+                "HTTP/1.1 101 Switching Protocols\r\n"
+                "Upgrade: websocket\r\n"
+                "Connection: Upgrade\r\n"
+                f"Sec-WebSocket-Accept: {accept_val}\r\n\r\n"
+            ).encode("ascii")
+            self.wfile.write(resp_raw)
+            self.wfile.flush()
+            self.close_connection = True
+            serve_drive_websocket_connection(
+                self.request,
+                app.collab_hub,
+                node_id=node_id,
+                user_id=session["user"].user_id,
+                display_name=session["display_name"],
+                access_level=acc,
+            )
 
         def do_POST(self) -> None:  # noqa: N802
             self._dispatch("POST")
@@ -2348,22 +3668,74 @@ def _make_handler(app: MoaWebApp) -> type[BaseHTTPRequestHandler]:
 
 
 class _ExclusiveHTTPServer(ThreadingHTTPServer):
-    allow_reuse_address = False
+    allow_reuse_address = os.name != "nt"
+    daemon_threads = True
+
+
+def _load_runtime_phi_salt(dev_mode: bool) -> bytes:
+    """Load PHI pseudonymization salt from PHI_SALT_HEX (fail closed in production)."""
+    raw_hex = (os.environ.get("PHI_SALT_HEX") or "").strip()
+    if raw_hex:
+        try:
+            decoded = bytes.fromhex(raw_hex)
+        except ValueError as exc:
+            raise RuntimeError("PHI_SALT_HEX must be valid hex") from exc
+        if len(decoded) < 32:
+            raise RuntimeError("PHI_SALT_HEX must decode to at least 32 bytes")
+        return decoded
+    if dev_mode:
+        legacy = (os.environ.get("MOA_PHI_SALT") or "").encode("utf-8")
+        return legacy if len(legacy) >= 16 else DEFAULT_DEMO_SALT
+    raise RuntimeError("PHI_SALT_HEX is required when MOA_DEV_LOCALHOST=0")
+
+
+def start_background_sync_scheduler(app: MoaWebApp, interval_minutes: int = 30) -> threading.Thread | None:
+    """Start a low-overhead daemon thread for periodic incremental sync across inbox_drop & connectors."""
+    if interval_minutes <= 0:
+        return None
+    interval_sec = max(60, interval_minutes * 60)
+
+    def _loop() -> None:
+        while not threading.Event().wait(interval_sec):
+            try:
+                run_incremental_sync_cycle(
+                    app.store,
+                    app.paths,
+                    actor_user_id="ceo",
+                    phi_salt=app.phi_salt,
+                    notion_transport=app.notion_transport,
+                    telegram_transport=app.telegram_transport,
+                )
+            except Exception:
+                pass
+
+    t = threading.Thread(target=_loop, name="moa-incremental-sync", daemon=True)
+    t.start()
+    return t
 
 
 def run_server(host: str = "127.0.0.1", port: int = 8787) -> None:
-    """Bootstrap local SQLite database with synthetic demo seed and start ThreadingHTTPServer."""
+    """Bootstrap SQLite database (demo seed only when MOA_DEV_LOCALHOST=1) and start HTTP server."""
+    host = (os.environ.get("MOA_HOST") or host).strip() or "127.0.0.1"
+    try:
+        port = int(os.environ.get("MOA_PORT") or port)
+    except ValueError:
+        port = 8787
     project_root = Path(__file__).resolve().parents[2]
+    dev_mode = os.environ.get("MOA_DEV_LOCALHOST", "1") == "1"
+    phi_salt = _load_runtime_phi_salt(dev_mode)
+    jandi_tok = (os.environ.get("JANDI_WEBHOOK_TOKEN") or "").strip() or None
+    kakao_tok = (os.environ.get("KAKAO_WEBHOOK_TOKEN") or "").strip() or None
+
     paths = AppPaths.from_env()
     db_path = paths.storage_dir / "moa_mini.db"
     store = DatabaseStore(db_path)
     store.init_schema()
 
-    if store.get_user_principal("ceo") is None:
-        salt = (os.environ.get("MOA_PHI_SALT") or "").encode("utf-8")
-        if len(salt) < 16:
-            salt = DEFAULT_DEMO_SALT
-        seed_demo_workspace(store, paths, project_root / "contracts", phi_salt=salt)
+    if dev_mode and store.get_user_principal("ceo") is None:
+        seed_demo_workspace(store, paths, project_root / "contracts", phi_salt=phi_salt)
+    ensure_default_market_datasets(store)
+    ensure_vault_search_index_backfilled(store)
 
     env_admin_uid = (os.environ.get("MOA_ADMIN_USER") or "").strip()
     env_admin_pw = os.environ.get("MOA_ADMIN_PASSWORD") or ""
@@ -2382,8 +3754,16 @@ def run_server(host: str = "127.0.0.1", port: int = 8787) -> None:
         paths=paths,
         contracts_dir=project_root / "contracts",
         web_dir=project_root / "web",
+        phi_salt=phi_salt,
+        jandi_webhook_token=jandi_tok,
+        kakao_webhook_token=kakao_tok,
     )
     httpd = _ExclusiveHTTPServer((host, port), _make_handler(app))
+    try:
+        auto_sync_mins = int(os.environ.get("MOA_AUTO_SYNC_MINUTES", "30") or "30")
+    except ValueError:
+        auto_sync_mins = 30
+    start_background_sync_scheduler(app, interval_minutes=auto_sync_mins)
     print(f"MOA-Mini local server listening on http://{host}:{port} (db={db_path})")
     try:
         httpd.serve_forever()

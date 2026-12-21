@@ -47,9 +47,12 @@ def _login_app(app: MoaWebApp, user_id: str, password: str = DEFAULT_DEMO_PASSWO
 def test_executive_home_dashboard_rbac_and_svg_charts(tmp_path: Path) -> None:
     _, _, app = _setup_workspace(tmp_path)
 
-    # CEO home dashboard (/) shows MSO metrics + SVG charts + 5 workspace cards
+    # CEO root (/) redirects to /market; legacy dashboard (/dashboard) shows MSO metrics + SVG charts
     ceo_tok = _login_app(app, "ceo")
-    ceo_home = app.handle_request("GET", "/", headers={"Cookie": f"moa_session={ceo_tok}"})
+    ceo_root = app.handle_request("GET", "/", headers={"Cookie": f"moa_session={ceo_tok}"})
+    assert ceo_root.status == 302
+    assert ceo_root.headers["Location"] == "/market"
+    ceo_home = app.handle_request("GET", "/dashboard", headers={"Cookie": f"moa_session={ceo_tok}"})
     assert ceo_home.status == 200
     ceo_html = ceo_home.body.decode("utf-8")
     assert "exec-hero" in ceo_html
@@ -58,9 +61,9 @@ def test_executive_home_dashboard_rbac_and_svg_charts(tmp_path: Path) -> None:
     assert "MOA-Mini에서 바로 할 수 있는 5가지 핵심 업무" in ceo_html
     assert scan_text_for_phi(ceo_html) == []
 
-    # ClinicLead home dashboard (/) shows KR_TU_GANGNAM only, zero MSO HQ or JP_TOKYO_01
+    # ClinicLead dashboard (/dashboard) shows KR_TU_GANGNAM only, zero MSO HQ or JP_TOKYO_01
     gn_tok = _login_app(app, "gangnam_lead")
-    gn_home = app.handle_request("GET", "/", headers={"Cookie": f"moa_session={gn_tok}"})
+    gn_home = app.handle_request("GET", "/dashboard", headers={"Cookie": f"moa_session={gn_tok}"})
     assert gn_home.status == 200
     gn_html = gn_home.body.decode("utf-8")
     assert "KR_TU_GANGNAM 순매출" in gn_html
@@ -152,7 +155,7 @@ def test_strict_csp_no_inline_style_across_all_views(tmp_path: Path) -> None:
 
     ceo_tok = _login_app(app, "ceo")
     hdrs = {"Cookie": f"moa_session={ceo_tok}"}
-    for route in ("/", "/archive", "/reports", "/evolve", "/messenger", "/ir"):
+    for route in ("/dashboard", "/market", "/market/drive", "/archive", "/reports", "/evolve", "/messenger", "/ir"):
         r = app.handle_request("GET", route, headers=hdrs)
         assert r.status == 200
         text = r.body.decode("utf-8")

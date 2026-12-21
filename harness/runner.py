@@ -70,6 +70,7 @@ def main() -> int:
     scorecard_path.write_text(
         json.dumps(scorecard, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
+        newline="\n",
     )
 
     print(f"== MOA-Mini Harness ({scorecard['gates_passed']}/{scorecard['gates_total']} PASS) ==")

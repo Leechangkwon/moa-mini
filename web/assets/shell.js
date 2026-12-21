@@ -22,17 +22,20 @@ export function attachImeSafeSubmit(formEl, onSubmit) {
 
 export function setBusy(buttonEl, busy, busyLabel = "처리 중...") {
   if (!buttonEl) return;
+  const preserveLabel = buttonEl.hasAttribute("data-preserve-label");
   if (busy) {
-    if (!buttonEl.dataset.originalLabel) {
+    if (!preserveLabel && !buttonEl.dataset.originalLabel) {
       buttonEl.dataset.originalLabel = buttonEl.textContent || "";
     }
     buttonEl.setAttribute("aria-busy", "true");
     buttonEl.disabled = true;
-    buttonEl.textContent = busyLabel;
+    if (!preserveLabel) {
+      buttonEl.textContent = busyLabel;
+    }
   } else {
     buttonEl.removeAttribute("aria-busy");
     buttonEl.disabled = false;
-    if (buttonEl.dataset.originalLabel) {
+    if (!preserveLabel && buttonEl.dataset.originalLabel) {
       buttonEl.textContent = buttonEl.dataset.originalLabel;
     }
   }

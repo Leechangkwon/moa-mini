@@ -105,11 +105,13 @@ def save_telegram_bot_token(paths: AppPaths, token: str) -> None:
             cfg_path.unlink()
         return
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
-    cfg_path.write_text(json.dumps({"bot_token": clean}, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp_path = cfg_path.with_name(f".{cfg_path.name}.{hashlib.sha256(clean.encode('utf-8')).hexdigest()[:8]}.tmp")
+    tmp_path.write_text(json.dumps({"bot_token": clean}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
     try:
-        os.chmod(cfg_path, 0o600)
+        os.chmod(tmp_path, 0o600)
     except OSError:
         pass
+    os.replace(tmp_path, cfg_path)
 
 
 def get_telegram_bot_status(paths: AppPaths) -> dict[str, Any]:
@@ -170,7 +172,7 @@ def _telegram_api_post(
     try:
         res = fn("POST", url, headers, payload)
     except Exception as exc:
-        raise RuntimeError(_scrub_token(str(exc), clean_tok)) from exc
+        raise RuntimeError(_scrub_token(str(exc), clean_tok)) from None
     if not isinstance(res, dict) or not res.get("ok"):
         desc = _scrub_token(str((res or {}).get("description") or "unknown_api_error"), clean_tok)
         raise RuntimeError(f"telegram_api_error:{desc}")
@@ -1063,15 +1065,32 @@ def extract_telegram_export_upload(filename: str, raw_bytes: bytes) -> list[dict
                 for info in infos:
                     if info.is_dir():
                         continue
-                    norm_member = info.filename.replace("\\", "/")
-                    pure = PurePosixPath(norm_member)
+                    unix_mode = (info.external_attr >> 16) & 0o170000
+                    if unix_mode == 0o120000:
+                        raise ValueError("zip_symlink_blocked")
+                    raw_member = nfc_name(info.filename).replace("\\", "/")
+                    if "\x00" in raw_member or ":" in raw_member or raw_member.startswith("/"):
+                        raise ValueError("zip_path_traversal_blocked")
+                    pure = PurePosixPath(raw_member)
                     if pure.is_absolute() or ".." in pure.parts:
                         raise ValueError("zip_path_traversal_blocked")
-                    total_uncompressed += info.file_size
-                    if total_uncompressed > _MAX_ZIP_TOTAL_BYTES:
+                    remaining = _MAX_ZIP_TOTAL_BYTES - total_uncompressed
+                    if remaining <= 0:
                         raise ValueError("zip_uncompressed_limit_exceeded")
                     if pure.suffix.lower() == ".json":
-                        json_blobs.append(zf.read(info))
+                        chunks: list[bytes] = []
+                        read_size = 0
+                        with zf.open(info, mode="r") as member_fh:
+                            while True:
+                                chunk = member_fh.read(min(65536, remaining - read_size + 1))
+                                if not chunk:
+                                    break
+                                read_size += len(chunk)
+                                if read_size > remaining:
+                                    raise ValueError("zip_uncompressed_limit_exceeded")
+                                chunks.append(chunk)
+                        total_uncompressed += read_size
+                        json_blobs.append(b"".join(chunks))
         except zipfile.BadZipFile as exc:
             raise ValueError("invalid_zip_archive") from exc
     else:

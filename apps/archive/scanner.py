@@ -7,6 +7,7 @@ import html
 import io
 import json
 import re
+import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,24 @@ def extract_text_from_bytes(filename: str, raw_bytes: bytes) -> str:
     """Extract readable UTF-8 text from supported document formats (.txt/.md/.csv/.json/.html/.xlsx)."""
     ext = Path(nfc_name(filename)).suffix.lower()
     if ext == ".xlsx":
+        try:
+            with zipfile.ZipFile(io.BytesIO(raw_bytes), mode="r") as zf:
+                infos = zf.infolist()
+                if len(infos) > 200:
+                    raise ValueError("xlsx_too_many_entries")
+                total_uncompressed = 0
+                for info in infos:
+                    if (info.external_attr >> 16) & 0o170000 == 0o120000:
+                        raise ValueError("xlsx_symlink_blocked")
+                    if info.filename.lower().endswith("vbaproject.bin"):
+                        raise ValueError("xlsx_macro_payload_blocked")
+                    total_uncompressed += info.file_size
+                    if total_uncompressed > 25 * 1024 * 1024:
+                        raise ValueError("xlsx_uncompressed_limit_exceeded")
+        except ValueError:
+            raise
+        except zipfile.BadZipFile:
+            return ""
         try:
             import openpyxl  # type: ignore
 
@@ -83,6 +102,16 @@ def ingest_raw_file(
     period_ym: str | None = None,
 ) -> dict[str, Any]:
     """Archive immutable Bronze file, strip PHI into Markdown Vault, and index into FTS5."""
+    if sensitivity == Sensitivity.L0_BRONZE_PHI:
+        raise ValueError("bronze_phi_archive_forbidden")
+    with store.connection() as conn:
+        existing = conn.execute(
+            "SELECT is_locked FROM archive_items WHERE id = :id",
+            {"id": item_id},
+        ).fetchone()
+        if existing is not None and int(existing["is_locked"] or 0) == 1:
+            raise ValueError(f"locked_archive_item_immutable:{item_id}")
+
     ym = period_ym or datetime.now(timezone.utc).strftime("%Y-%m")
     norm_filename = nfc_name(filename)
     lineage_sha256 = hashlib.sha256(raw_bytes).hexdigest()
@@ -123,7 +152,7 @@ def ingest_raw_file(
         f"# {clean_title}\n\n"
         f"{clean_body}\n"
     )
-    vault_path.write_text(vault_doc, encoding="utf-8")
+    vault_path.write_text(vault_doc, encoding="utf-8", newline="\n")
 
     now_iso = utc_iso()
     upsert_sql = (
@@ -146,7 +175,8 @@ def ingest_raw_file(
         "lineage_sha256 = excluded.lineage_sha256, "
         "is_locked = excluded.is_locked, "
         "is_ir_published = excluded.is_ir_published, "
-        "updated_at = excluded.updated_at"
+        "updated_at = excluded.updated_at "
+        "WHERE archive_items.is_locked = 0"
     )
     del_fts_sql = "DELETE FROM archive_fts WHERE item_id = :id"
     ins_fts_sql = (

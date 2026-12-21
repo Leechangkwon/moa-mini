@@ -17,6 +17,7 @@ _PY_FORBIDDEN: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("fstring_sql", re.compile(r"""f['"][^'"]*\b(SELECT|INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM)\b""", re.IGNORECASE)),
     ("auto_redirect", re.compile(r"allow_redirects\s*=\s*True|follow_redirects\s*=\s*True")),
     ("raw_html_sink", re.compile(r"innerHTML|outerHTML|document\.write\s*\(")),
+    ("legacy_v3_color", re.compile(r"#(?:0e292c|b88e43|fcfbf8)\b", re.IGNORECASE)),
 )
 
 _JS_FORBIDDEN: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -40,8 +41,8 @@ def run_gate(root: Path) -> dict[str, Any]:
             text = py_path.read_text(encoding="utf-8")
             for lineno, line in enumerate(text.splitlines(), start=1):
                 for rule_name, pattern in _PY_FORBIDDEN:
-                    # Allow explicit regex definition lines only inside static sanitizer patterns
-                    if rule_name == "raw_html_sink" and "_UNSAFE_HTML_RE" in text and "re.compile" in text and lineno <= 25:
+                    # Only skip exact regex-pattern definitions inside static sanitizer constants
+                    if rule_name == "raw_html_sink" and py_path.name == "eval_gate.py" and ("_UNSAFE_HTML_RE" in line or "innerHTML|outerHTML" in line):
                         continue
                     if pattern.search(line):
                         errors.append(f"{rule_name}:{py_path.relative_to(root)}:{lineno}")
@@ -87,9 +88,14 @@ def run_gate(root: Path) -> dict[str, Any]:
 
     optional_notes: list[str] = []
     bandit_exe = shutil.which("bandit")
+    if band_cfg := (root / "pyproject.toml"):
+        pass
     if bandit_exe and apps_dir.exists():
+        bandit_cmd = [bandit_exe, "-r", str(apps_dir), "-q"]
+        if band_cfg.is_file():
+            bandit_cmd.extend(["-c", str(band_cfg)])
         proc = subprocess.run(
-            [bandit_exe, "-r", str(apps_dir), "-q"],
+            bandit_cmd,
             capture_output=True,
             text=True,
             check=False,

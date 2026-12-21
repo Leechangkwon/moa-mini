@@ -6,6 +6,12 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from harness.fixtures.synthetic_pack import (
+    SAMPLE_IBCS_HTML,
+    build_synthetic_mso_rows,
+    build_synthetic_phi_records,
+)
+
 from apps.archive.scanner import ingest_dental_rows, ingest_mso_rows, ingest_raw_file
 from apps.connectors.base import save_cursor
 from apps.connectors.jandi import seed_default_jandi_topics
@@ -22,11 +28,6 @@ from apps.reports.builder import (
     build_daily_flash_snapshot,
     build_ir_pack_snapshot,
     build_monthly_board_snapshot,
-)
-from harness.fixtures.synthetic_pack import (
-    SAMPLE_IBCS_HTML,
-    build_synthetic_mso_rows,
-    build_synthetic_phi_records,
 )
 
 DEFAULT_DEMO_PASSWORD = "MoaMiniDemo!2026"
@@ -104,11 +105,11 @@ def seed_demo_workspace(
             "domain": "design",
             "entity_id": None,
             "sensitivity": Sensitivity.L3_INTERNAL,
-            "title": "피그마 제로네이트 비주얼 시스템 v3 (Emerald & Gold)",
-            "filename": "figma_zeronate_visual_v3.md",
+            "title": "피그마 제로네이트 비주얼 시스템 v1.9 (TU & MARTH)",
+            "filename": "figma_zeronate_visual_v19.md",
             "raw_bytes": (
-                "TU Emerald #0e292c, Champagne Gold #b88e43, Warm Paper #fcfbf8, "
-                "Pretendard tabular-nums 적용. IR 티저 덱 10슬라이드 규격."
+                "TU Orange #ff4d00, Warm Black #1a1612, Canvas #f4f4f4, MARTH Gold #c69371, "
+                "로컬 Pretendard/Condor 및 tabular-nums 적용. A4 가로 IR 덱 규격."
             ).encode("utf-8"),
             "is_locked": False,
             "is_ir_published": False,
@@ -246,6 +247,9 @@ def seed_demo_workspace(
     seed_default_jandi_topics(store)
     for conn_name in ("notion", "figma", "daou", "jandi", "kakao_export"):
         save_cursor(store, conn_name, cursor_value=None, items_synced=0, status="ready")
+    from apps.market.hub import ensure_default_market_datasets
+
+    ensure_default_market_datasets(store)
 
     ceo_user = store.get_user_principal("ceo")
     if ceo_user is not None:

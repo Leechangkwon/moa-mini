@@ -7,7 +7,6 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 import pytest
-
 from apps.archive.scanner import ingest_dental_rows, ingest_raw_file
 from apps.archive.search import search_archive
 from apps.core.authz import Sensitivity

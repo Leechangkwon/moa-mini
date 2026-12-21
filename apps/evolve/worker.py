@@ -9,14 +9,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from apps.core.eval_gate import CircuitBreaker
-from apps.core.paths import AppPaths
-from apps.db.store import DatabaseStore, utc_iso
-from apps.evolve.engine import create_and_evaluate_proposal, list_signals
 from harness.fixtures.synthetic_pack import (
     SAMPLE_IBCS_HTML,
     build_synthetic_dental_silver_rows,
 )
+
+from apps.core.eval_gate import CircuitBreaker
+from apps.core.paths import AppPaths, nfc_name, safe_join
+from apps.db.store import DatabaseStore, utc_iso
+from apps.evolve.engine import create_and_evaluate_proposal, list_signals
 
 DAILY_PROPOSAL_CAP = 20
 DEFAULT_MAX_RUNTIME_SECONDS = 900.0
@@ -45,7 +46,8 @@ def write_blocked_escalation(
     blocked_dir = paths.storage_dir / "blocked"
     blocked_dir.mkdir(parents=True, exist_ok=True)
     sig_id = str(signal["id"])
-    target = blocked_dir / f"blocked-{sig_id}.md"
+    safe_sig = "".join(ch if (ch.isalnum() or ch in ("_", "-")) else "_" for ch in sig_id)
+    target = safe_join(blocked_dir, nfc_name(f"blocked-{safe_sig}.md"))
     err_lines = "\n".join(f"- `{err}`" for err in last_errors) or "- `circuit_breaker_open`"
     body = (
         f"# Blocked Evolution Signal: `{sig_id}`\n\n"
@@ -60,7 +62,7 @@ def write_blocked_escalation(
         "## Required Action\n"
         "Human review required before retrying or promoting changes for this signal.\n"
     )
-    target.write_text(body, encoding="utf-8")
+    target.write_text(body, encoding="utf-8", newline="\n")
     return target
 
 
@@ -145,6 +147,13 @@ def run_nightly_evolve_batch(
 
     open_signals = [s for s in list_signals(store) if s["status"] == "open"]
     breaker = CircuitBreaker(max_strikes=3)
+    with store.connection() as conn:
+        strike_rows = conn.execute(
+            "SELECT signal_id, MAX(strikes) AS max_strikes FROM evolve_proposals "
+            "WHERE status IN ('failed_eval', 'circuit_open') GROUP BY signal_id"
+        ).fetchall()
+    for sr in strike_rows:
+        breaker.strikes[str(sr["signal_id"])] = int(sr["max_strikes"] or 0)
     created_ids: list[str] = []
     blocked_files: list[str] = []
     stop_reason = "completed"
@@ -184,12 +193,13 @@ def run_nightly_evolve_batch(
                 contract_path=Path(cand["contract_path"]),
                 html_output=str(cand["html_output"]),
                 breaker=breaker,
+                max_proposals_per_day=max_proposals_per_day,
             )
             created_ids.append(str(res["id"]))
 
             gates = res.get("scorecard", {}).get("gates", [])
             failed_msgs = [
-                f"{g.get('gate')}: {','.join(g.get('errors', []))}"
+                f"{g.get('gate')}: {g.get('detail', '')}"
                 for g in gates
                 if not g.get("passed")
             ]

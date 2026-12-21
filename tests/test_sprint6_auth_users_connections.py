@@ -81,7 +81,7 @@ def test_clean_login_no_demo_presets_next_redirect_and_lockout(tmp_path: Path) -
         body=urlencode({"user_id": "ceo", "password": DEFAULT_DEMO_PASSWORD, "next": "https://evil.example/"}).encode("utf-8"),
     )
     assert evil_resp.status == 303
-    assert evil_resp.headers["Location"] == "/"
+    assert evil_resp.headers["Location"] == "/market"
 
 
 def test_user_management_rbac_provisioning_reset_and_self_password(tmp_path: Path) -> None:
@@ -463,7 +463,7 @@ def test_first_login_force_password_change_gate(tmp_path: Path) -> None:
         ).encode("utf-8"),
     )
     assert ok_r.status == 303
-    assert ok_r.headers["Location"] == "/?pw_initialized=1"
+    assert ok_r.headers["Location"] == "/market?pw_initialized=1"
     assert store.get_user_record("pkdkak_test")["must_change_password"] is False
 
     # Re-visiting /account/change-password after completion redirects to /account
@@ -471,7 +471,7 @@ def test_first_login_force_password_change_gate(tmp_path: Path) -> None:
     assert done_get.status == 302
     assert done_get.headers["Location"] == "/account"
 
-    for allowed_route in ("/", "/users", "/account", "/collector"):
+    for allowed_route in ("/market", "/users", "/account", "/collector"):
         r = app.handle_request("GET", allowed_route, headers=hdr)
         assert r.status == 200
 

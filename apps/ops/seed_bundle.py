@@ -65,7 +65,7 @@ def export_seed_bundle(
         raise ValueError(f"phi_leak_blocked_seed_bundle:{phi_hits[0]['kind']}")
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(serialized, encoding="utf-8")
+    output_path.write_text(serialized, encoding="utf-8", newline="\n")
     store.log_audit(
         "system_ops",
         "seed_bundle_export",
@@ -89,7 +89,9 @@ def export_seed_bundle(
 
 
 def import_seed_bundle(store: DatabaseStore, bundle_path: Path) -> dict[str, Any]:
-    """Verify SHA-256 manifest + PHI check and idempotently import seed bundle."""
+    """Verify size, SHA-256 manifest, enums + PHI check and idempotently import seed bundle."""
+    if bundle_path.stat().st_size > 10 * 1024 * 1024:
+        raise ValueError("seed_bundle_too_large")
     raw = bundle_path.read_text(encoding="utf-8")
     phi_hits = scan_text_for_phi(raw)
     if phi_hits:
@@ -126,13 +128,23 @@ def import_seed_bundle(store: DatabaseStore, bundle_path: Path) -> dict[str, Any
         "allowed_entity_id = excluded.allowed_entity_id, "
         "updated_at = excluded.updated_at"
     )
+    allowed_mem_types = {"golden_rule", "anti_pattern", "glossary_term", "preference", "rule", "exception"}
+    allowed_sens = {
+        "L1_CONFIDENTIAL",
+        "L2_ENTITY_RESTRICTED",
+        "L3_INTERNAL",
+        "L4_IR_PUBLISHED",
+    }
     with store.connection() as conn:
         for m in memories:
+            mtype = str(m["memory_type"])
+            if mtype not in allowed_mem_types:
+                raise ValueError(f"invalid_seed_memory_type:{mtype}")
             conn.execute(
                 ins_mem,
                 {
                     "id": str(m["id"]),
-                    "mtype": str(m["memory_type"]),
+                    "mtype": mtype,
                     "domain": str(m["domain"]),
                     "key": str(m["key"]),
                     "content": str(m["content"]),
@@ -141,12 +153,15 @@ def import_seed_bundle(store: DatabaseStore, bundle_path: Path) -> dict[str, Any
                 },
             )
         for t in topics:
+            sens_val = str(t["max_sensitivity"])
+            if sens_val not in allowed_sens:
+                raise ValueError(f"invalid_seed_topic_sensitivity:{sens_val}")
             conn.execute(
                 ins_topic,
                 {
                     "tid": str(t["topic_id"]),
                     "tname": str(t["topic_name"]),
-                    "sens": str(t["max_sensitivity"]),
+                    "sens": sens_val,
                     "ent": t.get("allowed_entity_id"),
                     "updated_at": str(t.get("updated_at") or utc_iso()),
                 },

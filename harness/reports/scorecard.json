@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-19T06:43:57.933527+00:00",
+  "generated_at": "2026-12-21T00:25:33.256748+00:00",
   "overall_passed": true,
   "gates_passed": 6,
   "gates_total": 6,
@@ -7,21 +7,21 @@
     {
       "gate": "01_lint_types",
       "passed": true,
-      "checked_py": 62,
-      "checked_js": 3,
+      "checked_py": 75,
+      "checked_js": 6,
       "notes": [
-        "optional_tool_skipped:ruff"
+        "ruff:passed"
       ],
       "errors": []
     },
     {
       "gate": "02_security_asvs",
       "passed": true,
-      "py_scanned": 44,
-      "js_scanned": 2,
+      "py_scanned": 50,
+      "js_scanned": 5,
       "guidance_rows": 41,
       "notes": [
-        "optional_tool_skipped:bandit"
+        "bandit:passed"
       ],
       "errors": []
     },
@@ -51,11 +51,22 @@
       "gate": "06_browser_modern",
       "passed": true,
       "files_checked": [
+        "apps/web/views.py",
+        "apps/web/market_views.py",
+        "apps/web/drive_views.py",
+        "apps/web/markdown_view.py",
+        "apps/reports/builder.py",
+        "apps/reports/charts.py",
         "web/assets/app.js",
+        "web/assets/data_util_drawer.js",
+        "web/assets/excel_formula.js",
+        "web/assets/logo-marth.svg",
+        "web/assets/logo-tu.svg",
         "web/assets/shell.js",
-        "web/assets/tokens.css"
+        "web/assets/tokens.css",
+        "web/assets/workbook_editor.js"
       ],
-      "anchors_verified": 16,
+      "anchors_verified": 26,
       "errors": []
     }
   ]

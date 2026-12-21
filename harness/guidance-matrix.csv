@@ -1,5 +1,5 @@
 id,standard,category,rule_summary,status,gate_ref,notes
-MWG-01,GoogleChrome/modern-web-guidance-src,loading,Lazy-load heavy modules (Excalidraw/DuckDB-Wasm/ECharts) via dynamic import,adopted,06_browser_modern,Reduces mobile report LCP below 500ms
+MWG-01,GoogleChrome/modern-web-guidance-src,loading,Lazy-load heavy modules (Excalidraw/DuckDB-Wasm/ECharts) via dynamic import,planned,manual_policy,No heavy Wasm/ECharts bundles currently shipped in web/assets/
 MWG-02,GoogleChrome/modern-web-guidance-src,layout,Reserve explicit aspect-ratio on thumbnails and slides for zero CLS,adopted,06_browser_modern,Prevents tap misclicks on mobile
 MWG-03,GoogleChrome/modern-web-guidance-src,rendering,Apply content-visibility auto on long archive result lists,adopted,06_browser_modern,Verified in web/assets/tokens.css
 MWG-04,GoogleChrome/modern-web-guidance-src,input,Protect Korean IME composition with isComposing and keyCode 229 guard,adopted,06_browser_modern,Prevents duplicate Enter submit in feedback/chat
@@ -9,14 +9,14 @@ MWG-07,GoogleChrome/modern-web-guidance-src,caching,Version static assets with c
 MWG-08,GoogleChrome/modern-web-guidance-src,caching,Enforce Cache-Control no-store on all authenticated API and report JSON responses,adopted,02_security_asvs,Prevents stale financial figures across tabs
 MWG-09,GoogleChrome/modern-web-guidance-src,telemetry,Keep performance diagnostics memory-only and PII-free with zero external analytics,adopted,06_browser_modern,No third-party beacons
 MWG-10,GoogleChrome/modern-web-guidance-src,exclusions,Exclude aggressive Service Worker API caching and B2C SEO rules,excluded,manual_policy,Prevents stale KPI risk on private executive app
-ASVS-01,OWASP/ASVS-L2,auth,Hash passwords with Argon2id and use constant-time verification with dummy hash on unknown users,adopted,02_security_asvs,Prevents timing user enumeration
-ASVS-02,OWASP/ASVS-L2,auth,Support WebAuthn Passkeys for 1-tap mobile access and monotonic single-use TOTP steps,adopted,02_security_asvs,Protects against OTP replay
+ASVS-01,OWASP/ASVS-L2,auth,Hash passwords with scrypt (Argon2id planned) and constant-time dummy verification on unknown users,partial,02_security_asvs,Uses stdlib hashlib.scrypt N=16384; Argon2id migration planned when argon2-cffi is enabled
+ASVS-02,OWASP/ASVS-L2,auth,Support monotonic single-use TOTP steps (WebAuthn Passkeys planned),partial,02_security_asvs,TOTP anti-replay active; WebAuthn Passkeys not yet implemented
 ASVS-03,OWASP/ASVS-L2,session,Use __Host- session cookies with HttpOnly Secure SameSite=Lax and store SHA-256 only in DB,adopted,02_security_asvs,Dev localhost toggle isolated
 ASVS-04,OWASP/ASVS-L2,auth,Require 15-minute sudo re-authentication for L1 confidential reads and snapshot locks,adopted,04_authz_matrix_gate,Enforced in decide_access
 ASVS-05,OWASP/ASVS-L2,injection,Use parameterized SQL bindings exclusively with zero format-string SQL concatenation,adopted,02_security_asvs,Scanned statically across apps/
 ASVS-06,OWASP/ASVS-L2,csrf,Require session-bound X-CSRF-Token and Origin/Sec-Fetch-Site verification on mutations,adopted,02_security_asvs,API mutation gate
-ASVS-07,OWASP/ASVS-L2,ssrf,Enforce outbound connector host allowlists with redirect disabled and private-IP blocking,adopted,02_security_asvs,No auto-redirect on httpx/reqwest
-ASVS-08,OWASP/ASVS-L2,files,Validate upload magic bytes size caps path traversal and ZIP macro payloads,adopted,02_security_asvs,Safe path_join + NFC normalization
+ASVS-07,OWASP/ASVS-L2,ssrf,Enforce outbound connector host allowlists with redirect disabled port/userinfo and literal IP checks,partial,02_security_asvs,No auto-redirect + allowlist + literal private-IP block; DNS-rebinding lookup planned
+ASVS-08,OWASP/ASVS-L2,files,Validate upload size caps streaming ZIP limits path traversal symlinks and macro payloads,partial,02_security_asvs,Safe path_join + NFC + streaming ZIP + VBA macro block; magic-byte sniffing planned
 ASVS-09,OWASP/ASVS-L2,authz,Filter multi-entity and sensitivity scopes in SQL WHERE clauses before retrieval,adopted,04_authz_matrix_gate,7 roles x 5 levels matrix
 ASVS-10,OWASP/ASVS-L2,audit,Maintain tamper-evident SHA-256 hash-chained audit logs for sensitive reads and promotions,adopted,02_security_asvs,Nightly chain verification
 LLM-01,OWASP/LLM-Top10,LLM01,Isolate untrusted Notion/Kakao/mail text from system instructions and tool execution,adopted,04_authz_matrix_gate,No direct shell or SQL write from AI
@@ -35,8 +35,8 @@ IBCS-03,IBCS/ISO-24896,condense,Focus executive slides on 2-slide Daily Flash an
 IBCS-04,IBCS/ISO-24896,check,Prohibit NaN Infinity or undefined values in any generated report or chart series,adopted,05_odcs_ibcs_eval,Verified in G1 and G5
 IBCS-05,IBCS/ISO-24896,express,Present explicit variance signs and unit scaling (KRW/USD) consistently across locales,adopted,05_odcs_ibcs_eval,Supports ko/en dual IR pack
 UIUX-01,MOA/DESIGN+UIUX,alignment,Enforce display inline-flex align-items center on all 44px touch targets and vertical-align middle on tables,adopted,06_browser_modern,Prevents top-aligned button labels
-UIUX-02,MOA/DESIGN+ZERONATE-TU-v1.9,tokens,Apply TU Orange (#ff4d00) Warm Black (#1a1612) Canvas (#f4f4f4) MARTH Gold (#c69371) local Pretendard WOFF + Condor/Optima display tabular-nums and word-break keep-all,adopted,06_browser_modern,Matches ZERONATE_IR_v1.9_TU_Full.html brand typography and dual TU/MARTH themes
+UIUX-02,MOA/DESIGN+ZERONATE-TU-v1.9,tokens,Apply TU Orange (#ff4d00) Primary (#c23a00) Warm Black (#1a1612) Canvas (#f4f4f4) MARTH Gold (#c69371) local Pretendard WOFF + Condor/Optima display tabular-nums and word-break keep-all,adopted,06_browser_modern,Matches DESIGN.md brand typography and dual TU/MARTH themes
 UIUX-03,MOA/DESIGN+UIUX,themes,Support independent dark mode high-contrast reduced-motion and fixed white-bg QR wrapper .moa-qr-wrap,adopted,06_browser_modern,Safe camera scanning in dark mode
 UIUX-04,MOA/DESIGN+UIUX,toolbar,Keep toolbar select width auto and single-line nowrap header alignment across 1440px/900px/390px,adopted,06_browser_modern,Prevents wrapped or broken toolbars
-UIUX-05,MOA/DESIGN+UIUX,components,Limit each view/dialog to one primary .btn use Korean verb labels and reuse shared component classes without per-screen CSS sprawl,adopted,06_browser_modern,Consistent executive & clinical UX
+UIUX-05,MOA/DESIGN+UIUX,components,Limit each view/dialog to one primary .btn--primary use Korean verb labels and reuse shared component classes without per-screen CSS sprawl,adopted,06_browser_modern,Consistent executive & clinical UX
 UIUX-06,MOA/DESIGN+UIUX,a11y-state,Use quiet non-redundant footer aria-current page aria-pressed and aria-busy true during async mutations,adopted,06_browser_modern,Content-first noise reduction

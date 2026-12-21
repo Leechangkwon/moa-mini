@@ -38,17 +38,28 @@ def _secret_file_for_user(paths: AppPaths, user_id: str) -> Path:
     return safe_join(secrets_root, f"{clean_uid}.json")
 
 
+def _atomic_write_json(target: Path, payload: dict[str, str]) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = target.with_name(f".{target.name}.{uuid.uuid4().hex[:8]}.tmp")
+    tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+    try:
+        os.chmod(tmp_path, 0o600)
+    except OSError:
+        pass
+    os.replace(tmp_path, target)
+
+
 def _read_user_secret_map(paths: AppPaths, user_id: str) -> dict[str, str]:
     target = _secret_file_for_user(paths, user_id)
     if not target.is_file():
         return {}
     try:
         parsed = json.loads(target.read_text(encoding="utf-8"))
-        if isinstance(parsed, dict):
-            return {str(k): str(v) for k, v in parsed.items() if str(v).strip()}
-    except Exception:
-        pass
-    return {}
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"corrupt_user_secrets_store:{user_id}") from exc
+    if not isinstance(parsed, dict):
+        raise RuntimeError(f"corrupt_user_secrets_store:{user_id}")
+    return {str(k): str(v) for k, v in parsed.items() if str(v).strip()}
 
 
 def _write_user_secret_map(paths: AppPaths, user_id: str, mapping: dict[str, str]) -> None:
@@ -57,11 +68,7 @@ def _write_user_secret_map(paths: AppPaths, user_id: str, mapping: dict[str, str
         if target.exists():
             target.unlink()
         return
-    target.write_text(json.dumps(mapping, ensure_ascii=False, indent=2), encoding="utf-8")
-    try:
-        os.chmod(target, 0o600)
-    except OSError:
-        pass
+    _atomic_write_json(target, mapping)
 
 
 def save_connection_secret(paths: AppPaths, user_id: str, conn_id: str, secret_value: str) -> None:

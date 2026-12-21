@@ -3,6 +3,7 @@
  */
 
 import { isImeComposing, openNativeDialog, setBusy } from "./shell.js";
+import { initWorkbenchUtilities } from "./data_util_drawer.js?v=2";
 
 function readStorage(key, fallback) {
   try {
@@ -29,7 +30,7 @@ function applySavedDisplayPreferences() {
   const themeBtn = document.querySelector('[data-action="toggle-theme"]');
   if (themeBtn) {
     themeBtn.setAttribute("aria-pressed", savedTheme === "dark" ? "true" : "false");
-    themeBtn.textContent = savedTheme === "dark" ? "TU 라이트" : "MARTH 다크";
+    themeBtn.textContent = savedTheme === "dark" ? "테마: TU 라이트로 전환" : "테마: MARTH 다크로 전환";
   }
   const contrastBtn = document.querySelector('[data-action="toggle-contrast"]');
   if (contrastBtn) {
@@ -37,8 +38,14 @@ function applySavedDisplayPreferences() {
   }
 }
 
+function finiteOrZero(value) {
+  const num = Number(value);
+  return Number.isFinite(num) ? num : 0;
+}
+
 function formatKrw(value) {
-  return "₩" + Math.round(value).toLocaleString("ko-KR");
+  const safe = finiteOrZero(value);
+  return "₩" + Math.round(safe).toLocaleString("ko-KR");
 }
 
 function initReportTabs() {
@@ -92,8 +99,8 @@ function initWhatIfSimulator() {
   const simRoot = document.querySelector('[data-sim-root="true"]');
   if (!simRoot) return;
 
-  const baseRev = Number(simRoot.getAttribute("data-base-rev") || "0");
-  const baseEbitda = Number(simRoot.getAttribute("data-base-ebitda") || "0");
+  const baseRev = Math.max(0, finiteOrZero(simRoot.getAttribute("data-base-rev") || "0"));
+  const baseEbitda = finiteOrZero(simRoot.getAttribute("data-base-ebitda") || "0");
   const priceSlider = document.getElementById("sim-price");
   const consentSlider = document.getElementById("sim-consent");
   const costSlider = document.getElementById("sim-cost");
@@ -108,21 +115,21 @@ function initWhatIfSimulator() {
   if (!priceSlider || !consentSlider || !costSlider) return;
 
   const recompute = () => {
-    const pricePct = Number(priceSlider.value || "0");
-    const consentPp = Number(consentSlider.value || "0");
-    const costCutPct = Number(costSlider.value || "0");
+    const pricePct = finiteOrZero(priceSlider.value || "0");
+    const consentPp = finiteOrZero(consentSlider.value || "0");
+    const costCutPct = finiteOrZero(costSlider.value || "0");
 
     if (priceValEl) priceValEl.textContent = (pricePct >= 0 ? "+" : "") + pricePct + "%";
     if (consentValEl) consentValEl.textContent = (consentPp >= 0 ? "+" : "") + consentPp + "%p";
     if (costValEl) costValEl.textContent = "-" + costCutPct + "%";
 
     const revFactor = (1 + pricePct / 100) * (1 + (consentPp * 0.8) / 100);
-    const projectedRev = Math.max(0, baseRev * revFactor);
-    const baseDirectCost = Math.max(0, (baseRev - baseEbitda) * 0.48);
+    const projectedRev = Math.max(0, finiteOrZero(baseRev * revFactor));
+    const baseDirectCost = Math.max(0, finiteOrZero((baseRev - baseEbitda) * 0.48));
     const costSavings = baseDirectCost * (costCutPct / 100);
     const revDelta = projectedRev - baseRev;
-    const projectedEbitda = baseEbitda + revDelta * 0.58 + costSavings;
-    const projectedMargin = projectedRev > 0 ? (projectedEbitda * 100) / projectedRev : 0;
+    const projectedEbitda = finiteOrZero(baseEbitda + revDelta * 0.58 + costSavings);
+    const projectedMargin = projectedRev > 0 ? finiteOrZero((projectedEbitda * 100) / projectedRev) : 0;
 
     if (outRevEl) outRevEl.textContent = formatKrw(projectedRev);
     if (outEbitdaEl) outEbitdaEl.textContent = formatKrw(projectedEbitda);
@@ -309,7 +316,14 @@ function initConnectWizard() {
   for (const opener of document.querySelectorAll("[data-wizard-open]")) {
     opener.addEventListener("click", () => {
       const parentDlg = opener.closest("dialog");
+      let focusTarget = opener;
       if (parentDlg && parentDlg.open && typeof parentDlg.close === "function") {
+        const externalTrigger = parentDlg.id
+          ? document.querySelector(`[data-dialog-open="${parentDlg.id}"]`)
+          : null;
+        if (externalTrigger instanceof HTMLElement) {
+          focusTarget = externalTrigger;
+        }
         parentDlg.close();
       }
       const prov = opener.getAttribute("data-wizard-provider");
@@ -322,7 +336,7 @@ function initConnectWizard() {
         currentMethod = oauthForm ? "oauth" : "token";
         showStep(1);
       }
-      openNativeDialog(dlg, opener);
+      openNativeDialog(dlg, focusTarget);
     });
   }
 
@@ -383,6 +397,23 @@ function initUserDirectoryFilter() {
     if (countEl) {
       countEl.textContent = "표시 중 " + visible + "명 / 전체 " + rows.length + "명";
     }
+    const listRoot = rows[0] ? rows[0].parentElement : null;
+    if (listRoot) {
+      let emptyEl = listRoot.querySelector("[data-user-empty='true']");
+      if (visible === 0) {
+        if (!emptyEl) {
+          emptyEl = document.createElement("div");
+          emptyEl.setAttribute("data-user-empty", "true");
+          emptyEl.className = "alert";
+          emptyEl.setAttribute("role", "status");
+          emptyEl.textContent = "조건에 맞는 계정이 없습니다. 검색어나 필터를 변경해 주세요.";
+          listRoot.appendChild(emptyEl);
+        }
+        emptyEl.hidden = false;
+      } else if (emptyEl) {
+        emptyEl.hidden = true;
+      }
+    }
   };
 
   if (searchInput) {
@@ -397,6 +428,348 @@ function initUserDirectoryFilter() {
       applyFilter();
     });
   }
+}
+
+function initMarketTaxonomyControls() {
+  const workspace = document.querySelector('[data-market-workspace="true"]');
+  const rail = workspace ? workspace.querySelector(".market-workspace-rail") : null;
+  const railToggle = document.querySelector('[data-action="toggle-market-sidebar"]');
+  if (workspace && rail && railToggle) {
+    const mobileMq = window.matchMedia("(max-width: 960px)");
+    const hasActiveFilter = Boolean(rail.querySelector(".filter-box--active"));
+
+    // Inject mobile drawer header (title + close button) and backdrop via pure DOM
+    if (!rail.querySelector('[data-mobile-rail-head="true"]')) {
+      const head = document.createElement("div");
+      head.className = "mobile-rail-head";
+      head.setAttribute("data-mobile-rail-head", "true");
+      const titleSpan = document.createElement("strong");
+      titleSpan.textContent = "검색 · 분류 · 메뉴";
+      const closeBtn = document.createElement("button");
+      closeBtn.type = "button";
+      closeBtn.className = "btn btn--quiet";
+      closeBtn.textContent = "✕ 닫기";
+      closeBtn.addEventListener("click", () => setMobileRailOpen(false));
+      head.appendChild(titleSpan);
+      head.appendChild(closeBtn);
+      rail.insertBefore(head, rail.firstChild);
+    }
+
+    let backdrop = workspace.querySelector('[data-mobile-rail-backdrop="true"]');
+    if (!backdrop) {
+      backdrop = document.createElement("div");
+      backdrop.className = "market-rail-backdrop no-print";
+      backdrop.setAttribute("data-mobile-rail-backdrop", "true");
+      backdrop.addEventListener("click", () => setMobileRailOpen(false));
+      workspace.appendChild(backdrop);
+    }
+
+    const syncToggleLabel = () => {
+      if (mobileMq.matches) {
+        const isOpen = workspace.dataset.mobileRail === "open";
+        railToggle.setAttribute("aria-pressed", isOpen ? "true" : "false");
+        railToggle.classList.toggle("btn--filter-on", hasActiveFilter);
+        railToggle.classList.remove("btn--quiet");
+        railToggle.textContent = hasActiveFilter ? "☰ 필터 · 메뉴 (적용중)" : "☰ 필터 · 메뉴";
+      } else {
+        const collapsed = workspace.classList.contains("market-workspace--collapsed");
+        railToggle.setAttribute("aria-pressed", collapsed ? "true" : "false");
+        railToggle.classList.add("btn--quiet");
+        railToggle.classList.remove("btn--filter-on");
+        railToggle.textContent = collapsed ? "▶ 사이드바 펼치기" : "◀ 사이드바 접기";
+      }
+    };
+
+    function setMobileRailOpen(open) {
+      if (open) {
+        workspace.dataset.mobileRail = "open";
+        document.body.classList.add("mobile-rail-lock");
+      } else {
+        delete workspace.dataset.mobileRail;
+        document.body.classList.remove("mobile-rail-lock");
+      }
+      syncToggleLabel();
+    }
+
+    const applyDesktopCollapsed = (collapsed) => {
+      workspace.classList.toggle("market-workspace--collapsed", collapsed);
+      syncToggleLabel();
+    };
+
+    applyDesktopCollapsed(readStorage("moa_market_sidebar_collapsed", "0") === "1");
+    if (typeof mobileMq.addEventListener === "function") {
+      mobileMq.addEventListener("change", () => {
+        if (!mobileMq.matches) {
+          setMobileRailOpen(false);
+        }
+        syncToggleLabel();
+      });
+    }
+
+    railToggle.addEventListener("click", () => {
+      if (mobileMq.matches) {
+        setMobileRailOpen(workspace.dataset.mobileRail !== "open");
+      } else {
+        const next = !workspace.classList.contains("market-workspace--collapsed");
+        writeStorage("moa_market_sidebar_collapsed", next ? "1" : "0");
+        applyDesktopCollapsed(next);
+      }
+    });
+
+    window.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape" && workspace.dataset.mobileRail === "open") {
+        setMobileRailOpen(false);
+      }
+    });
+  }
+
+  for (const dirRow of document.querySelectorAll("tr.market-dir-row[data-row-href]")) {
+    dirRow.addEventListener("click", (ev) => {
+      const target = ev.target;
+      if (target && typeof target.closest === "function" && target.closest("a, button, input, select, form, label")) {
+        return;
+      }
+      const href = dirRow.getAttribute("data-row-href");
+      if (href) {
+        window.location.assign(href);
+      }
+    });
+  }
+
+  const quickMarketInput = document.querySelector('[data-market-quick-filter="true"]');
+  const dirRoot = document.querySelector('[data-market-dir-root="true"]');
+  if (quickMarketInput && dirRoot) {
+    const rows = Array.from(dirRoot.querySelectorAll("tr.market-dir-row[data-market-search]"));
+    const groupHeaders = Array.from(dirRoot.querySelectorAll('tr[data-market-group-header="true"]'));
+    const countSpan = document.querySelector('[data-market-visible-count="true"]');
+    quickMarketInput.addEventListener("input", () => {
+      const q = quickMarketInput.value.trim().toLowerCase();
+      let visible = 0;
+      for (const r of rows) {
+        const hay = r.getAttribute("data-market-search") || "";
+        const ok = !q || hay.includes(q);
+        r.hidden = !ok;
+        if (ok) visible += 1;
+      }
+      for (const gh of groupHeaders) {
+        gh.hidden = Boolean(q);
+      }
+      if (countSpan) {
+        countSpan.textContent = String(visible);
+      }
+      let emptyBanner = dirRoot.querySelector('[data-market-live-empty="true"]');
+      if (visible === 0) {
+        if (!emptyBanner) {
+          emptyBanner = document.createElement("div");
+          emptyBanner.setAttribute("data-market-live-empty", "true");
+          emptyBanner.className = "alert";
+          emptyBanner.setAttribute("role", "status");
+          emptyBanner.textContent = "입력한 검색어와 일치하는 데이터셋 행이 없습니다.";
+          dirRoot.appendChild(emptyBanner);
+        }
+        emptyBanner.hidden = false;
+      } else if (emptyBanner) {
+        emptyBanner.hidden = true;
+      }
+    });
+  }
+
+  const axisTabs = Array.from(document.querySelectorAll("[data-axis-tab]"));
+  const axisPanels = Array.from(document.querySelectorAll("[data-axis-panel]"));
+  if (axisTabs.length > 0 && axisPanels.length > 0) {
+    for (const tab of axisTabs) {
+      tab.addEventListener("click", () => {
+        const chosen = tab.getAttribute("data-axis-tab") || "category";
+        for (const t of axisTabs) {
+          t.setAttribute("aria-selected", t === tab ? "true" : "false");
+        }
+        for (const panel of axisPanels) {
+          panel.hidden = panel.getAttribute("data-axis-panel") !== chosen;
+        }
+      });
+    }
+  }
+
+  const contractSel = document.querySelector('[data-contract-selector="true"]');
+  const customBox = document.querySelector('[data-custom-ds-fields="true"]');
+  if (contractSel && customBox) {
+    const syncCustomFields = () => {
+      const isCustom = contractSel.value === "custom_table";
+      customBox.hidden = !isCustom;
+      const titleInput = document.getElementById("col-title");
+      if (titleInput) {
+        titleInput.required = isCustom;
+      }
+    };
+    contractSel.addEventListener("change", syncCustomFields);
+    syncCustomFields();
+  }
+}
+
+function initWikiReaderControls() {
+  const splitBox = document.querySelector('[data-wiki-split="true"]');
+  const proseBox = document.querySelector('[data-wiki-prose="true"]');
+  const focusBtn = document.querySelector('[data-action="toggle-wiki-focus"]');
+  const largeBtn = document.querySelector('[data-action="toggle-wiki-large"]');
+
+  if (proseBox && largeBtn) {
+    const applyLarge = (enabled) => {
+      proseBox.classList.toggle("md-prose--large", enabled);
+      largeBtn.setAttribute("aria-pressed", enabled ? "true" : "false");
+      largeBtn.textContent = enabled ? "기본 글자" : "글자 크게";
+    };
+    applyLarge(readStorage("moa_wiki_large", "0") === "1");
+    largeBtn.addEventListener("click", () => {
+      const next = !proseBox.classList.contains("md-prose--large");
+      writeStorage("moa_wiki_large", next ? "1" : "0");
+      applyLarge(next);
+    });
+  }
+
+  if (splitBox && focusBtn) {
+    const applyFocus = (enabled) => {
+      splitBox.classList.toggle("market-split-view--focus", enabled);
+      focusBtn.setAttribute("aria-pressed", enabled ? "true" : "false");
+      focusBtn.textContent = enabled ? "목록 펼치기" : "넓게 읽기";
+    };
+    focusBtn.addEventListener("click", () => {
+      const next = !splitBox.classList.contains("market-split-view--focus");
+      applyFocus(next);
+    });
+  }
+
+  const listRoot = document.querySelector('[data-wiki-doc-list="true"]');
+  if (!listRoot) return;
+
+  const activeItem = listRoot.querySelector('.market-doc-item[aria-current="true"]');
+  if (activeItem && typeof activeItem.scrollIntoView === "function") {
+    activeItem.scrollIntoView({ block: "nearest" });
+  }
+
+  const docItems = Array.from(listRoot.querySelectorAll(".market-doc-item"));
+  const subBtns = Array.from(document.querySelectorAll("[data-wiki-subfilter]"));
+  const quickInput = document.querySelector('[data-wiki-quick-search="true"]');
+  const countEl = document.querySelector('[data-wiki-visible-count="true"]');
+  let activeSub = "all";
+
+  const applyWikiFilter = () => {
+    const q = quickInput ? quickInput.value.trim().toLowerCase() : "";
+    let visible = 0;
+    for (const item of docItems) {
+      const sk = item.getAttribute("data-doc-subkind") || "project";
+      const hay = item.getAttribute("data-doc-search") || "";
+      const subOk = activeSub === "all" || sk === activeSub;
+      const qOk = !q || hay.includes(q);
+      const show = subOk && qOk;
+      item.hidden = !show;
+      if (show) visible += 1;
+    }
+    if (countEl) {
+      countEl.textContent = String(visible);
+    }
+    let emptyEl = listRoot.querySelector('[data-wiki-empty="true"]');
+    if (visible === 0) {
+      if (!emptyEl) {
+        emptyEl = document.createElement("div");
+        emptyEl.setAttribute("data-wiki-empty", "true");
+        emptyEl.className = "alert";
+        emptyEl.setAttribute("role", "status");
+        emptyEl.textContent = "필터 조건에 맞는 문서가 없습니다.";
+        listRoot.appendChild(emptyEl);
+      }
+      emptyEl.hidden = false;
+    } else if (emptyEl) {
+      emptyEl.hidden = true;
+    }
+  };
+
+  for (const btn of subBtns) {
+    btn.addEventListener("click", () => {
+      activeSub = btn.getAttribute("data-wiki-subfilter") || "all";
+      for (const other of subBtns) {
+        other.setAttribute("aria-pressed", other === btn ? "true" : "false");
+      }
+      applyWikiFilter();
+    });
+  }
+
+  if (quickInput) {
+    quickInput.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        if (isImeComposing(ev)) {
+          ev.preventDefault();
+          return;
+        }
+        ev.preventDefault();
+      }
+    });
+    quickInput.addEventListener("input", applyWikiFilter);
+  }
+}
+
+function initMarketRowDrawers() {
+  for (const row of document.querySelectorAll("tr.market-row[data-row-dialog]")) {
+    row.addEventListener("click", (ev) => {
+      const target = ev.target;
+      if (target && typeof target.closest === "function" && target.closest("button, a, input, select")) {
+        return;
+      }
+      const dlgId = row.getAttribute("data-row-dialog");
+      if (!dlgId) return;
+      const dlg = document.getElementById(dlgId);
+      const opener = row.querySelector("[data-dialog-open]") || row;
+      openNativeDialog(dlg, opener);
+    });
+  }
+}
+
+function initAdvancedFilterToggles() {
+  for (const btn of document.querySelectorAll('[data-action="toggle-adv-filter"]')) {
+    btn.addEventListener("click", () => {
+      const formEl = btn.closest("form") || btn.parentElement;
+      if (!formEl) return;
+      const panel = formEl.querySelector('[data-adv-filter-panel="true"]');
+      if (!panel) return;
+      const nextOpen = panel.hidden;
+      panel.hidden = !nextOpen;
+      btn.setAttribute("aria-expanded", nextOpen ? "true" : "false");
+    });
+  }
+}
+
+function initDocumentInsertButtons() {
+  const textarea = document.getElementById("doc-ed-body");
+  if (!textarea) return;
+  for (const btn of document.querySelectorAll("[data-doc-insert]")) {
+    btn.addEventListener("click", () => {
+      const rawSnippet = btn.getAttribute("data-doc-insert") || "";
+      const snippet = rawSnippet.replaceAll("\\n", "\n");
+      const start = typeof textarea.selectionStart === "number" ? textarea.selectionStart : textarea.value.length;
+      const end = typeof textarea.selectionEnd === "number" ? textarea.selectionEnd : textarea.value.length;
+      const before = textarea.value.slice(0, start);
+      const after = textarea.value.slice(end);
+      const prefix = before.length > 0 && !before.endsWith("\n") ? "\n" : "";
+      textarea.value = before + prefix + snippet + after;
+      const nextPos = (before + prefix + snippet).length;
+      textarea.focus();
+      textarea.setSelectionRange(nextPos, nextPos);
+    });
+  }
+}
+
+function initLazyVaultEditors() {
+  if (!document.querySelector('[data-wb-editor="true"], [data-ppt-editor="true"]')) {
+    return;
+  }
+  import("./workbook_editor.js?v=8")
+    .then((mod) => {
+      if (mod && typeof mod.initVaultEditors === "function") {
+        mod.initVaultEditors();
+      }
+    })
+    .catch(() => {
+      /* SSR fallback remains readable if module load fails */
+    });
 }
 
 function initActions() {
@@ -468,6 +841,15 @@ function initActions() {
   }
 
   initPasswordToggles();
+  for (const formEl of document.querySelectorAll('form[method="post"]')) {
+    if (formEl.getAttribute("data-ime-safe") === "true") continue;
+    formEl.addEventListener("submit", () => {
+      const submitBtn = formEl.querySelector('button[type="submit"]');
+      if (submitBtn) {
+        setBusy(submitBtn, true);
+      }
+    });
+  }
   initAutoRedirect();
   initConnectWizard();
   initUserDirectoryFilter();
@@ -475,6 +857,208 @@ function initActions() {
   initQuickFeedbackChips();
   initWhatIfSimulator();
   initCopyButtons();
+  initMarketRowDrawers();
+  initMarketTaxonomyControls();
+  initWikiReaderControls();
+  initAdvancedFilterToggles();
+  initDocumentInsertButtons();
+  initLazyVaultEditors();
+  initPopoverMenus();
+  initDriveLifecycleControls();
+}
+
+function initPopoverMenus() {
+  const menus = Array.from(document.querySelectorAll('details[data-popover-menu="true"]'));
+  if (menus.length === 0) return;
+
+  for (const menu of menus) {
+    menu.addEventListener("toggle", () => {
+      if (menu.open) {
+        for (const other of menus) {
+          if (other !== menu && other.open) {
+            other.open = false;
+          }
+        }
+      }
+    });
+  }
+
+  document.addEventListener("click", (ev) => {
+    const target = ev.target;
+    if (!(target instanceof Node)) return;
+    for (const menu of menus) {
+      if (menu.open && !menu.contains(target)) {
+        menu.open = false;
+      }
+    }
+  });
+
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") {
+      for (const menu of menus) {
+        if (menu.open) menu.open = false;
+      }
+    }
+  });
+}
+
+function initDriveLifecycleControls() {
+  const checkAll = document.querySelector('[data-drive-check-all="true"]');
+  const rowChecks = Array.from(document.querySelectorAll("[data-drive-check]"));
+  const bulkBar = document.querySelector('[data-drive-bulk-bar="true"]');
+  const bulkCountEl = document.querySelector('[data-drive-bulk-count="true"]');
+  const bulkTrashInput = document.querySelector('[data-bulk-input="trash_ids"]');
+  const bulkClearBtn = document.querySelector('[data-drive-bulk-clear="true"]');
+  const bulkMoveBtn = document.querySelector('[data-drive-bulk-move="true"]');
+
+  const getSelectedIds = () =>
+    rowChecks
+      .filter((chk) => chk instanceof HTMLInputElement && chk.checked)
+      .map((chk) => chk.getAttribute("data-drive-check") || "")
+      .filter(Boolean);
+
+  const syncBulkBar = () => {
+    const ids = getSelectedIds();
+    if (bulkBar) {
+      bulkBar.hidden = ids.length === 0;
+    }
+    if (bulkCountEl) {
+      bulkCountEl.textContent = `${ids.length}개 항목 선택됨`;
+    }
+    if (bulkTrashInput instanceof HTMLInputElement) {
+      bulkTrashInput.value = ids.join(",");
+    }
+    if (checkAll instanceof HTMLInputElement && rowChecks.length > 0) {
+      checkAll.checked = ids.length === rowChecks.length;
+    }
+  };
+
+  if (checkAll instanceof HTMLInputElement) {
+    checkAll.addEventListener("change", () => {
+      for (const chk of rowChecks) {
+        if (chk instanceof HTMLInputElement) {
+          chk.checked = checkAll.checked;
+        }
+      }
+      syncBulkBar();
+    });
+  }
+  for (const chk of rowChecks) {
+    chk.addEventListener("change", syncBulkBar);
+  }
+  if (bulkClearBtn) {
+    bulkClearBtn.addEventListener("click", () => {
+      if (checkAll instanceof HTMLInputElement) checkAll.checked = false;
+      for (const chk of rowChecks) {
+        if (chk instanceof HTMLInputElement) chk.checked = false;
+      }
+      syncBulkBar();
+    });
+  }
+
+  const renameDlg = document.getElementById("drive-rename-dialog");
+  const renameForm = document.querySelector('[data-drive-rename-form="true"]');
+  const renameNameIn = document.querySelector('[data-rename-input="name"]');
+  const renameSumIn = document.querySelector('[data-rename-input="summary"]');
+  for (const btn of document.querySelectorAll("[data-rename-node]")) {
+    btn.addEventListener("click", () => {
+      const nid = btn.getAttribute("data-rename-node") || "";
+      if (!nid || !renameDlg) return;
+      if (renameForm instanceof HTMLFormElement) {
+        renameForm.action = `/market/drive/${encodeURIComponent(nid)}/rename`;
+      }
+      if (renameNameIn instanceof HTMLInputElement) {
+        renameNameIn.value = btn.getAttribute("data-rename-name") || "";
+      }
+      if (renameSumIn instanceof HTMLInputElement) {
+        renameSumIn.value = btn.getAttribute("data-rename-summary") || "";
+      }
+      const parentMenu = btn.closest('details[data-popover-menu="true"]');
+      if (parentMenu instanceof HTMLDetailsElement) parentMenu.open = false;
+      openNativeDialog(renameDlg, btn);
+    });
+  }
+
+  const moveDlg = document.getElementById("drive-move-dialog");
+  const moveIdsIn = document.querySelector('[data-move-input="node_ids"]');
+  const openMoveDialog = (ids, trigger) => {
+    if (!moveDlg || ids.length === 0) return;
+    if (moveIdsIn instanceof HTMLInputElement) {
+      moveIdsIn.value = ids.join(",");
+    }
+    openNativeDialog(moveDlg, trigger);
+  };
+  if (bulkMoveBtn) {
+    bulkMoveBtn.addEventListener("click", () => {
+      openMoveDialog(getSelectedIds(), bulkMoveBtn);
+    });
+  }
+  for (const btn of document.querySelectorAll("[data-move-node]")) {
+    btn.addEventListener("click", () => {
+      const nid = btn.getAttribute("data-move-node") || "";
+      const parentMenu = btn.closest('details[data-popover-menu="true"]');
+      if (parentMenu instanceof HTMLDetailsElement) parentMenu.open = false;
+      if (nid) openMoveDialog([nid], btn);
+    });
+  }
+
+  const purgeDlg = document.getElementById("drive-purge-dialog");
+  const purgeIdsIn = document.querySelector('[data-purge-input="node_ids"]');
+  const purgeLbl = document.querySelector('[data-purge-label="true"]');
+  for (const btn of document.querySelectorAll("[data-purge-node]")) {
+    btn.addEventListener("click", () => {
+      const nid = btn.getAttribute("data-purge-node") || "";
+      const nm = btn.getAttribute("data-purge-name") || "선택한 항목";
+      if (!nid || !purgeDlg) return;
+      if (purgeIdsIn instanceof HTMLInputElement) {
+        purgeIdsIn.value = nid;
+      }
+      if (purgeLbl) {
+        purgeLbl.textContent = nm;
+      }
+      openNativeDialog(purgeDlg, btn);
+    });
+  }
+
+  // Full-screen drag-and-drop multi-file upload on /market/drive
+  const dropOverlay = document.querySelector('[data-drive-drop-overlay="true"]');
+  const uploadForm = document.querySelector('[data-drive-upload-form="true"]');
+  const fileInput = document.getElementById("df-file");
+  if (dropOverlay && uploadForm instanceof HTMLFormElement && fileInput instanceof HTMLInputElement) {
+    let dragDepth = 0;
+    const hasFiles = (ev) => Boolean(ev.dataTransfer && Array.from(ev.dataTransfer.types || []).includes("Files"));
+    document.addEventListener("dragenter", (ev) => {
+      if (!hasFiles(ev)) return;
+      ev.preventDefault();
+      dragDepth += 1;
+      dropOverlay.hidden = false;
+    });
+    document.addEventListener("dragover", (ev) => {
+      if (!hasFiles(ev)) return;
+      ev.preventDefault();
+    });
+    document.addEventListener("dragleave", (ev) => {
+      if (!hasFiles(ev)) return;
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) dropOverlay.hidden = true;
+    });
+    document.addEventListener("drop", (ev) => {
+      if (!hasFiles(ev)) return;
+      ev.preventDefault();
+      dragDepth = 0;
+      dropOverlay.hidden = true;
+      const dropped = ev.dataTransfer ? ev.dataTransfer.files : null;
+      if (dropped && dropped.length > 0 && typeof DataTransfer !== "undefined") {
+        const dt = new DataTransfer();
+        for (const f of dropped) {
+          dt.items.add(f);
+        }
+        fileInput.files = dt.files;
+        uploadForm.submit();
+      }
+    });
+  }
+  initWorkbenchUtilities();
 }
 
 if (document.readyState === "loading") {

@@ -1,5 +1,5 @@
 <svg width="59" height="24" viewBox="0 0 59 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-<mask id="mask0_2102_2495" style="mask-type:luminance" maskUnits="userSpaceOnUse" x="0" y="1" width="59" height="23">
+<mask id="mask0_2102_2495" mask-type="luminance" maskUnits="userSpaceOnUse" x="0" y="1" width="59" height="23">
 <path d="M58.1542 1.2907L0 1.40234L0.0420227 23.2907L58.1962 23.179L58.1542 1.2907Z" fill="white"/>
 </mask>
 <g mask="url(#mask0_2102_2495)">

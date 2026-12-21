@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import re
 from typing import Any
@@ -10,7 +11,7 @@ from apps.archive.scanner import ingest_raw_file
 from apps.archive.search import search_archive
 from apps.connectors.base import assert_no_phi_outbound, record_messenger_event, save_cursor
 from apps.connectors.otp import consume_messenger_otp, resolve_bound_user
-from apps.core.authz import Role, Sensitivity
+from apps.core.authz import ResourceContext, Role, Sensitivity, decide_access
 from apps.core.paths import AppPaths
 from apps.core.phi_gate import pseudonymize_id
 from apps.db.store import DatabaseStore
@@ -80,7 +81,8 @@ def parse_kakao_txt_export(
     if not messages:
         structured_lines.append(raw_text.strip())
 
-    clean_item_id = item_id or f"kakao_exp_{abs(hash((filename, raw_text[:80]))) % 10**10}"
+    digest = hashlib.sha256(f"{filename}:{raw_text[:200]}".encode("utf-8")).hexdigest()[:12]
+    clean_item_id = item_id or f"kakao_exp_{digest}"
     ing = ingest_raw_file(
         store,
         paths,
@@ -174,19 +176,29 @@ def handle_kakao_biz_webhook(
     external_user_id = str(user_obj.get("id") or payload.get("user_id") or "kakao_anon").strip()
     utterance = str(user_req.get("utterance") or payload.get("utterance") or "").strip()
 
-    if expected_token:
-        provided = str(payload.get("token") or "")
-        if not hmac.compare_digest(provided, expected_token):
-            return _skill_response(
-                store,
-                external_user_id=external_user_id,
-                user_id=None,
-                command="auth",
-                utterance=utterance,
-                reply_text="카카오 스킬 인증 토큰이 유효하지 않습니다.",
-                decision_code="deny:invalid_webhook_token",
-                status=401,
-            )
+    if not expected_token:
+        return _skill_response(
+            store,
+            external_user_id=external_user_id,
+            user_id=None,
+            command="auth",
+            utterance=utterance,
+            reply_text="카카오 스킬 인증 토큰이 서버에 설정되지 않았습니다.",
+            decision_code="deny:webhook_token_unconfigured",
+            status=401,
+        )
+    provided = str(payload.get("token") or "")
+    if not hmac.compare_digest(provided, expected_token):
+        return _skill_response(
+            store,
+            external_user_id=external_user_id,
+            user_id=None,
+            command="auth",
+            utterance=utterance,
+            reply_text="카카오 스킬 인증 토큰이 유효하지 않습니다.",
+            decision_code="deny:invalid_webhook_token",
+            status=401,
+        )
 
     parts = utterance.split(None, 1)
     raw_cmd = parts[0].lstrip("/").strip() if parts else ""
@@ -226,6 +238,19 @@ def handle_kakao_biz_webhook(
             reply_text="미인증 계정입니다. MOA-Mini 웹 콘솔(/messenger)에서 OTP 발급 후 `인증 <6자리코드>`를 입력하세요.",
             decision_code="deny:unbound_identity",
             status=401,
+        )
+
+    liveness = decide_access(user, ResourceContext(Sensitivity.L3_INTERNAL, domain="ops"), action="read")
+    if not liveness.allowed and liveness.code == "deny:account_inactive_or_expired":
+        return _skill_response(
+            store,
+            external_user_id=external_user_id,
+            user_id=user.user_id,
+            command=raw_cmd or "auth",
+            utterance=utterance,
+            reply_text="비활성화되었거나 만료된 계정입니다.",
+            decision_code=liveness.code,
+            status=403,
         )
 
     if raw_cmd == "찾기":
@@ -301,7 +326,8 @@ def handle_kakao_biz_webhook(
             )
 
         if user.role in (Role.CLINIC_LEAD, Role.STAFF):
-            entity = sorted(user.allowed_entities)[0] if user.allowed_entities else None
+            concrete_entities = sorted(e for e in user.allowed_entities if e != "*")
+            entity = concrete_entities[0] if concrete_entities else None
             if not entity:
                 return _skill_response(
                     store,

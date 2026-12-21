@@ -7,6 +7,8 @@
     <key>ProgramArguments</key>
     <array>
         <string>/bin/bash</string>
+        <string>/opt/moa-mini/deploy/macmini/run-with-env.sh</string>
+        <string>/bin/bash</string>
         <string>-c</string>
         <string>/opt/moa-mini/.venv/bin/python -m apps.evolve.worker &amp;&amp; /opt/moa-mini/.venv/bin/python -m apps.ops.backup &amp;&amp; /opt/moa-mini/deploy/macmini/restic-backup.sh</string>
     </array>

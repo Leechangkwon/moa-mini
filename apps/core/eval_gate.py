@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import html
 import json
+import math
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -11,13 +13,22 @@ from apps.core.odcs import run_dq_checks
 from apps.core.phi_gate import scan_text_for_phi
 
 _FORBIDDEN_SQL_RE = re.compile(
-    r"\b(DROP|DELETE|UPDATE|INSERT|ALTER|TRUNCATE|ATTACH|DETACH|COPY|PRAGMA|CREATE|REPLACE|READ_CSV|READ_PARQUET|HTTPFS|LOAD|INSTALL)\b",
+    r"\b(DROP|DELETE|UPDATE|INSERT|ALTER|TRUNCATE|ATTACH|DETACH|COPY|PRAGMA|CREATE|REPLACE|"
+    r"READ_CSV\w*|READ_JSON\w*|READ_PARQUET\w*|READ_TEXT\w*|GLOB|SNIFF_CSV|SQLITE_SCAN|POSTGRES_SCAN|"
+    r"HTTPFS|LOAD|INSTALL|EXPORT|CALL|EXECUTE|PREPARE|GETENV|CURRENT_SETTING|SET_CONFIG|SUMMARIZE)\b",
+    re.IGNORECASE,
+)
+_FILE_OR_URL_LITERAL_RE = re.compile(
+    r"\b(?:FROM|JOIN)\s+['\"](?:/|[a-zA-Z]:\\|https?://|file://|s3://)",
     re.IGNORECASE,
 )
 _UNSAFE_HTML_RE = re.compile(
-    r"(<script\b|on[a-z]+\s*=|innerHTML|outerHTML|document\.write\s*\(|javascript:)",
+    r"(<script\b|<iframe\b|<object\b|<embed\b|<svg\b|<style\b|\bsrcdoc\s*=|\bon[a-z]+\s*=|"
+    r"innerHTML|outerHTML|document\.write\s*\(|\beval\s*\(|\bFunction\s*\(|"
+    r"expression\s*\(|javascript:|data\s*:\s*text/html)",
     re.IGNORECASE,
 )
+_HTML_COMMENT_RE = re.compile(r"<!--[\s\S]*?-->")
 _FORBIDDEN_TEXT_RE = re.compile(r"(?<![A-Za-z0-9_])(NaN|Infinity|undefined)(?![A-Za-z0-9_])")
 
 
@@ -61,16 +72,27 @@ class EvalScorecard:
     golden_deltas: dict[str, float]
 
 
+def _strip_sql_comments(sql_text: str) -> str:
+    no_block = re.sub(r"/\*[\s\S]*?\*/", " ", sql_text)
+    return re.sub(r"--[^\n]*", " ", no_block).strip()
+
+
 def _check_g1_sql(sql_text: str) -> GateResult:
-    stripped = sql_text.strip()
+    stripped = _strip_sql_comments(sql_text)
     if not stripped:
         return GateResult("G1_sql_safety", False, "empty_sql")
-    upper = stripped.upper()
+    # Block stacked statements (allow optional single trailing semicolon)
+    body = stripped[:-1].strip() if stripped.endswith(";") else stripped
+    if ";" in body:
+        return GateResult("G1_sql_safety", False, "multiple_sql_statements_forbidden")
+    upper = body.upper()
     if not (upper.startswith("SELECT") or upper.startswith("WITH")):
         return GateResult("G1_sql_safety", False, "sql_must_start_with_select_or_with")
-    bad = _FORBIDDEN_SQL_RE.search(stripped)
+    bad = _FORBIDDEN_SQL_RE.search(body)
     if bad:
         return GateResult("G1_sql_safety", False, f"forbidden_sql_keyword:{bad.group(1)}")
+    if _FILE_OR_URL_LITERAL_RE.search(body):
+        return GateResult("G1_sql_safety", False, "forbidden_external_sql_source")
     return GateResult("G1_sql_safety", True, "read_only_sql_ok")
 
 
@@ -93,7 +115,8 @@ def _check_g3_phi_security(
     phi_hits = scan_text_for_phi(serialized_rows) + scan_text_for_phi(html_output)
     if phi_hits:
         return GateResult("G3_phi_security", False, f"phi_detected:{len(phi_hits)}")
-    unsafe_html = _UNSAFE_HTML_RE.search(html_output)
+    decoded_html = html.unescape(html_output)
+    unsafe_html = _UNSAFE_HTML_RE.search(decoded_html) or _UNSAFE_HTML_RE.search(html_output)
     if unsafe_html:
         return GateResult("G3_phi_security", False, f"unsafe_html:{unsafe_html.group(1)}")
     return GateResult("G3_phi_security", True, "phi_0_and_safe_html")
@@ -111,9 +134,17 @@ def _check_g4_golden(
         if kpi not in candidate_metrics:
             drift_errors.append(f"missing_kpi:{kpi}")
             continue
-        actual = float(candidate_metrics[kpi])
-        base = abs(float(expected)) if abs(float(expected)) > 1e-9 else 1.0
-        rel_delta = abs(actual - float(expected)) / base
+        try:
+            actual = float(candidate_metrics[kpi])
+            expected_f = float(expected)
+        except (TypeError, ValueError):
+            drift_errors.append(f"non_numeric_kpi:{kpi}")
+            continue
+        if not math.isfinite(actual) or not math.isfinite(expected_f):
+            drift_errors.append(f"non_finite_kpi:{kpi}")
+            continue
+        base = abs(expected_f) if abs(expected_f) > 1e-9 else 1.0
+        rel_delta = abs(actual - expected_f) / base
         deltas[kpi] = round(rel_delta, 6)
         if kpi not in modified_kpi_keys and rel_delta > tolerance:
             drift_errors.append(f"unrequested_drift:{kpi}:{rel_delta:.6f}")
@@ -124,11 +155,12 @@ def _check_g4_golden(
 
 
 def _check_g5_ibcs(html_output: str) -> GateResult:
-    bad_val = _FORBIDDEN_TEXT_RE.search(html_output)
+    cleaned = _HTML_COMMENT_RE.sub("", html_output)
+    bad_val = _FORBIDDEN_TEXT_RE.search(cleaned)
     if bad_val:
         return GateResult("G5_ibcs_output", False, f"invalid_number_token:{bad_val.group(1)}")
     required_markers = ("data-ibcs-period", "data-ibcs-unit", "data-ibcs-variance")
-    missing = [m for m in required_markers if m not in html_output]
+    missing = [m for m in required_markers if not re.search(rf'\b{re.escape(m)}\s*=\s*["\'][^"\']+["\']', cleaned)]
     if missing:
         return GateResult("G5_ibcs_output", False, f"missing_ibcs_markers:{missing}")
     return GateResult("G5_ibcs_output", True, "ibcs_markers_ok")

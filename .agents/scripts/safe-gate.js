@@ -14,44 +14,44 @@ function emit(decision, reason) {
 
 const DENY_RULES = [
   {
-    re: /\brm\s+-[a-zA-Z]*(?:r[a-zA-Z]*f|f[a-zA-Z]*r)[a-zA-Z]*\s+(?:\/\s*$|\/\*|~\/?\s*$|~\/\*|\$HOME\/?\s*$)/im,
+    re: /\brm\s+(?:-[a-zA-Z]*r[a-zA-Z]*\s+-[a-zA-Z]*f[a-zA-Z]*|-[a-zA-Z]*f[a-zA-Z]*\s+-[a-zA-Z]*r[a-zA-Z]*|-[a-zA-Z]*(?:r[a-zA-Z]*f|f[a-zA-Z]*r)[a-zA-Z]*)\s+(?:["']?(?:\/|\/\*|~\/?|~\/\*|\$HOME\/?)["']?)(?=$|[\s;&|])/im,
     reason: 'Blocked destructive recursive delete targeting root or home directory.'
   },
   {
-    re: /\bRemove-Item\b[^\n]*(?:-Recurse\b[^\n]*(?:["']?(?:[a-zA-Z]:[\\/]|\/|~|\$env:USERPROFILE|\$HOME)["']?(?=$|[\s;&|]))|(?:["']?(?:[a-zA-Z]:[\\/]|\/|~|\$env:USERPROFILE|\$HOME)["']?(?=$|[\s;&|]))[^\n]*-Recurse\b)/i,
-    reason: 'Blocked destructive PowerShell Remove-Item -Recurse targeting root or home directory.'
+    re: /\b(?:Remove-Item|ri|rm|del|erase|rd|rmdir)\b[^\n]*(?:-Rec(?:urse)?\b[^\n]*(?:["']?(?:[a-zA-Z]:[\\/]|\/|~|\$env:USERPROFILE|\$HOME)["']?(?=$|[\s;&|]))|(?:["']?(?:[a-zA-Z]:[\\/]|\/|~|\$env:USERPROFILE|\$HOME)["']?(?=$|[\s;&|]))[^\n]*-Rec(?:urse)?\b)/i,
+    reason: 'Blocked destructive PowerShell recursive delete targeting root or home directory.'
   },
   {
     re: /\b(?:rd|rmdir)\b[^\n]*\/s\b[^\n]*["']?(?:[a-zA-Z]:[\\/]|\\)["']?(?=$|[\s;&|])/i,
     reason: 'Blocked destructive Windows directory delete targeting drive root.'
   },
   {
-    re: /\bgit\s+push\b[^\n]*(?:--force(?:-with-lease)?|\s-f\b)/i,
+    re: /\bgit\b[^\n]*\bpush\b[^\n]*(?:--force(?:-with-lease)?|\s-f\b|\s\+[a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)*)/i,
     reason: 'Blocked force-push to protect remote branch history.'
   },
   {
-    re: /(?:^|[;&|]\s*)(?:printenv|env|export\s+-p)\b/im,
+    re: /(?:^|[;&|]\s*)(?:printenv|env|\/usr\/bin\/env|export\s+-p)\b/im,
     reason: 'Blocked environment dump to prevent secret exposure.'
   },
   {
-    re: /(?:^|[;&|]\s*)(?:Get-ChildItem|gci|dir|ls)\s+env:\s*(?:$|[;&|])/im,
+    re: /(?:^|[;&|]\s*)(?:Get-ChildItem|gci|dir|ls|Get-Item)\s+env:|\[\s*Environment\s*\]::GetEnvironmentVariables\s*\(/im,
     reason: 'Blocked PowerShell environment dump to prevent secret exposure.'
   },
   {
-    re: /(?:^|[;&|]\s*)set\s*(?:$|[;&|])/im,
+    re: /(?:^|[;&|]\s*)(?:cmd\s+\/c\s+)?set\s*(?:$|[;&|])/im,
     reason: 'Blocked bare shell set command that dumps environment variables.'
   },
   {
-    re: /\b(?:cat|type|head|tail|sed|awk|more|less|Get-Content|gc|cp|mv|Copy-Item|Move-Item|Compress-Archive|tar|zip|curl|wget|Invoke-WebRequest|iwr|Invoke-RestMethod|irm)\b[^\n]*(?:^|[\s"'/\\=])\.env(?:\.(?!example\b|sample\b|template\b)[a-zA-Z0-9_-]+)?(?=$|[\s"'`;&|),])/i,
+    re: /\b(?:cat|type|head|tail|sed|awk|more|less|rg|grep|findstr|Select-String|base64|certutil|Get-Content|gc|cp|mv|Copy-Item|Move-Item|Compress-Archive|tar|zip|curl|wget|Invoke-WebRequest|iwr|Invoke-RestMethod|irm|python3?|node)\b[^\n]*(?:^|[\s"'/\\=(])\.env(?:\.(?!example\b|sample\b|template\b)[a-zA-Z0-9_-]+)?(?=$|[\s"'`;&|),])/i,
     reason: 'Blocked direct shell access to .env secrets (.env.example is allowed).'
   },
   {
-    re: /\b(?:cat|type|head|tail|more|less|Get-Content|gc|cp|mv|Copy-Item|Move-Item|Compress-Archive|tar|zip|curl|wget|Invoke-WebRequest|iwr|Invoke-RestMethod|irm)\b[^\n]*(?:[\\/]data[\\/]bronze\b|data[\\/]bronze\b|[\\/]L0_BRONZE_PHI\b|[\\/]bronze_phi\b)/i,
-    reason: 'Blocked direct shell access to Bronze/PHI data directory (Constitution R2).'
+    re: /\b(?:cat|type|head|tail|more|less|rg|grep|findstr|Select-String|Get-Content|gc|cp|mv|Copy-Item|Move-Item|Compress-Archive|tar|zip|curl|wget|Invoke-WebRequest|iwr|Invoke-RestMethod|irm|python3?|node)\b[^\n]*(?:[\\/]data[\\/](?:archive[\\/])?(?:bronze|phi-vault|storage)\b|data[\\/](?:archive[\\/])?(?:bronze|phi-vault|storage)\b|[\\/]phi-vault\b|[\\/]L0_BRONZE_PHI\b|[\\/]bronze_phi\b)/i,
+    reason: 'Blocked direct shell access to Bronze/PHI/storage data directory (Constitution R2).'
   },
   {
-    re: /\b(?:curl|wget|iwr|Invoke-WebRequest)\b[^\n]*\|\s*(?:sh|bash|zsh|pwsh|powershell|iex|Invoke-Expression)\b/i,
-    reason: 'Blocked unverified remote script execution piped into a shell.'
+    re: /\b(?:curl|wget|iwr|Invoke-WebRequest)\b[\s\S]*?\|\s*(?:sh|bash|zsh|pwsh|powershell|python3?|node|perl|iex|Invoke-Expression)\b/i,
+    reason: 'Blocked unverified remote script execution piped into an interpreter or shell.'
   },
   {
     re: /Smart-Token-Optimizer-2026/i,
@@ -66,7 +66,7 @@ const DENY_RULES = [
     reason: 'Blocked shell redirection targeting hooks.json.'
   },
   {
-    re: /\b(?:sed\s+-i|tee|cp|mv|rm|chmod|chown|Set-Content|sc|Add-Content|ac|Out-File|Remove-Item|ri|del|erase|Copy-Item|Move-Item|Rename-Item|ren)\b[^\n]*safe-gate\.js\b/i,
+    re: /\b(?:sed\s+-i|tee|cp|mv|rm|chmod|chown|python3?|node|Set-Content|sc|Add-Content|ac|Out-File|Remove-Item|ri|del|erase|Copy-Item|Move-Item|Rename-Item|ren)\b[^\n]*safe-gate\.js\b/i,
     reason: 'Blocked command modifying or deleting safe-gate.js.'
   },
   {

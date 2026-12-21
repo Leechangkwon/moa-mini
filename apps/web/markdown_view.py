@@ -5,6 +5,7 @@ from __future__ import annotations
 import html
 import re
 from typing import Any
+from urllib.parse import parse_qs, unquote, urlparse
 
 _META_DEPT_RE = re.compile(r"^\[소속 부서:\s*(.+?)\]\s*$")
 _META_MODE_RE = re.compile(r"^\[수집 방식:\s*(.+?)\]\s*$")
@@ -25,6 +26,185 @@ _BARE_URL_RE = re.compile(r"(?<![\"'>(])(https?://[^\s<>\)\]]+)")
 _BOLD_RE = re.compile(r"\*\*(.+?)\*\*")
 _STRIKE_RE = re.compile(r"~~(.+?)~~")
 _ITALIC_RE = re.compile(r"(?<!\*)\*([^*\n]+?)\*(?!\*)")
+
+_NOTION_CITATION_RE = re.compile(r"\s*\[\^https?://[^\]]+\]")
+_NOTION_DATE_TAG_RE = re.compile(r'<date\s+start="([^"]+)"[^>]*/?>', re.IGNORECASE)
+_NOTION_FILE_TAG_RE = re.compile(r'<(file|image)\s+source="([^"]+)"[^>]*/?>', re.IGNORECASE)
+_NOTION_PAGE_TAG_RE = re.compile(r'<(?:page|mention)\s+url="([^"]+)"[^>]*>(.*?)</(?:page|mention)>', re.IGNORECASE | re.DOTALL)
+_NOTION_SELF_MENTION_RE = re.compile(r'<(?:page|mention|link-preview)\s+url="([^"]+)"\s*/>', re.IGNORECASE)
+_NOTION_DB_TAG_RE = re.compile(r'<database\s+url="([^"]+)"[^>]*>(.*?)</database>', re.IGNORECASE | re.DOTALL)
+_NOTION_HTML_TABLE_RE = re.compile(r"<table>(.*?)</table>", re.IGNORECASE | re.DOTALL)
+_NOTION_CALLOUT_RE = re.compile(r"<callout\b[^>]*>(.*?)</callout>", re.IGNORECASE | re.DOTALL)
+_NOTION_TOGGLE_RE = re.compile(r"<toggle(?:\s+[^>]*)?>(.*?)</toggle>", re.IGNORECASE | re.DOTALL)
+
+
+def _decode_notion_attachment_name(src_url: str, kind: str) -> str:
+    try:
+        parsed = urlparse(src_url)
+        qs = parse_qs(parsed.query)
+        if qs.get("name"):
+            return unquote(qs["name"][0])
+    except Exception:
+        pass
+    return "첨부 이미지" if kind.lower() == "image" else "첨부 파일"
+
+
+def _convert_html_table(match: re.Match[str]) -> str:
+    inner = match.group(1)
+    tr_matches = re.findall(r"<tr\b[^>]*>(.*?)</tr>", inner, flags=re.IGNORECASE | re.DOTALL)
+    if not tr_matches:
+        return ""
+    rows: list[list[str]] = []
+    for tr in tr_matches:
+        cells = re.findall(r"<t[dh]\b[^>]*>(.*?)</t[dh]>", tr, flags=re.IGNORECASE | re.DOTALL)
+        cleaned_cells: list[str] = []
+        for cell in cells:
+            c = re.sub(r"<b>(.*?)</b>", r"**\1**", cell, flags=re.IGNORECASE | re.DOTALL)
+            c = re.sub(r"</?(?:span|p|div)\b[^>]*>", " ", c, flags=re.IGNORECASE)
+            c = re.sub(r"<br\s*/?>", " / ", c, flags=re.IGNORECASE)
+            c = re.sub(r"\s+", " ", c).strip().replace("|", "·")
+            cleaned_cells.append(c)
+        if cleaned_cells:
+            rows.append(cleaned_cells)
+    if not rows:
+        return ""
+    col_cnt = max(len(r) for r in rows)
+    hdr = rows[0] + [""] * (col_cnt - len(rows[0]))
+    out = [
+        "| " + " | ".join(hdr) + " |",
+        "| " + " | ".join("---" for _ in range(col_cnt)) + " |",
+    ]
+    for r in rows[1:]:
+        padded = r + [""] * (col_cnt - len(r))
+        out.append("| " + " | ".join(padded) + " |")
+    return "\n\n" + "\n".join(out) + "\n\n"
+
+
+def normalize_notion_markdown(raw_text: str) -> str:
+    """Convert Notion XML/HTML block wrappers into clean readable MOA Markdown while preserving XSS safety."""
+    text = raw_text.replace("\r\n", "\n").replace("\r", "\n")
+
+    # Strip Notion AI transcript footnote noise & omitted transcript placeholders
+    text = _NOTION_CITATION_RE.sub("", text)
+    text = re.sub(
+        r"<meeting-notes-section-transcript>.*?</meeting-notes-section-transcript>",
+        "",
+        text,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    text = re.sub(
+        r"</?(?:meeting-notes(?:-section-summary|-section-notes)?|columns|column|content)\b[^>]*>",
+        "\n",
+        text,
+        flags=re.IGNORECASE,
+    )
+    text = re.sub(r"<unknown\b[^>]*/?>", "", text, flags=re.IGNORECASE)
+    text = re.sub(r"<file\s*/>", "", text, flags=re.IGNORECASE)
+    text = re.sub(r"<p\s*/>", "\n", text, flags=re.IGNORECASE)
+
+    # Dates, file/image blocks, page/database links
+    text = _NOTION_DATE_TAG_RE.sub(r"\1", text)
+
+    def _file_repl(m: re.Match[str]) -> str:
+        kind = m.group(1).lower()
+        fname = _decode_notion_attachment_name(m.group(2), kind)
+        if fname == "tu-welcome.html":
+            return ""
+        prefix = "이미지" if kind == "image" else "첨부파일"
+        return f"`[{prefix}: {fname}]`"
+
+    text = _NOTION_FILE_TAG_RE.sub(_file_repl, text)
+
+    def _page_repl(m: re.Match[str]) -> str:
+        url = m.group(1).strip()
+        label = re.sub(r"\s+", " ", m.group(2)).strip() or "연결된 노션 페이지"
+        if label in ("TU 계정",) or "비밀번호" in label:
+            return ""
+        return f"[{label}]({url})"
+
+    text = _NOTION_PAGE_TAG_RE.sub(_page_repl, text)
+    text = _NOTION_SELF_MENTION_RE.sub(r"[연결된 노션 문서](\1)", text)
+
+    def _db_repl(m: re.Match[str]) -> str:
+        url = m.group(1).strip()
+        label = re.sub(r"\s+", " ", m.group(2)).strip() or "연결된 노션 데이터베이스"
+        return f"\n> **연결 데이터베이스**: [{label}]({url})\n"
+
+    text = _NOTION_DB_TAG_RE.sub(_db_repl, text)
+
+    # HTML tables from Notion
+    text = _NOTION_HTML_TABLE_RE.sub(_convert_html_table, text)
+
+    # Inline formatting tags emitted by Notion (never touch <script> or <img ...>)
+    text = re.sub(r"<b>(.*?)</b>", r"**\1**", text, flags=re.IGNORECASE | re.DOTALL)
+    text = re.sub(r"</?span\b[^>]*>", "", text, flags=re.IGNORECASE)
+    text = re.sub(r"<br\s*/?>", "\n", text, flags=re.IGNORECASE)
+    text = re.sub(r"<h2>\s*(.*?)\s*</h2>", r"\n## \1\n", text, flags=re.IGNORECASE | re.DOTALL)
+    text = re.sub(r"<h3>\s*(.*?)\s*</h3>", r"\n### \1\n", text, flags=re.IGNORECASE | re.DOTALL)
+    text = re.sub(r"<p>\s*(.*?)\s*</p>", r"\n\1\n", text, flags=re.IGNORECASE | re.DOTALL)
+
+    # HTML ordered / unordered lists from Notion
+    def _ol_repl(m: re.Match[str]) -> str:
+        items = re.findall(r"<li\b[^>]*>(.*?)</li>", m.group(1), flags=re.IGNORECASE | re.DOTALL)
+        out_lines = []
+        for idx, it in enumerate(items, start=1):
+            clean_it = re.sub(r"\s+", " ", it).strip()
+            if clean_it:
+                out_lines.append(f"{idx}. {clean_it}")
+        return "\n" + "\n".join(out_lines) + "\n"
+
+    def _ul_repl(m: re.Match[str]) -> str:
+        items = re.findall(r"<li\b[^>]*>(.*?)</li>", m.group(1), flags=re.IGNORECASE | re.DOTALL)
+        out_lines = []
+        for it in items:
+            clean_it = re.sub(r"\s+", " ", it).strip()
+            if clean_it:
+                out_lines.append(f"- {clean_it}")
+        return "\n" + "\n".join(out_lines) + "\n"
+
+    text = re.sub(r"<ol\b[^>]*>(.*?)</ol>", _ol_repl, text, flags=re.IGNORECASE | re.DOTALL)
+    text = re.sub(r"<ul\b[^>]*>(.*?)</ul>", _ul_repl, text, flags=re.IGNORECASE | re.DOTALL)
+
+    # Notion <toggle> and <callout> blocks (apply inner callouts first, then toggles, then outer callouts)
+    def _callout_repl(m: re.Match[str]) -> str:
+        raw_lines = [ln.strip() for ln in m.group(1).strip().splitlines() if ln.strip()]
+        if not raw_lines:
+            return ""
+        first = raw_lines[0]
+        rest = raw_lines[1:]
+        if first.strip("* ").startswith("회의록 원칙"):
+            indented = "\n".join(f"  {ln}" for ln in rest)
+            return f"\n[토글] 회의록 작성 원칙 (기본 접힘)\n{indented}\n"
+        indented = "\n".join(f"  {ln}" for ln in rest)
+        return f"\n[콜아웃] {first}\n{indented}\n" if indented else f"\n[콜아웃] {first}\n"
+
+    def _toggle_repl(m: re.Match[str]) -> str:
+        raw_lines = [ln.strip() for ln in m.group(1).strip().splitlines() if ln.strip()]
+        if not raw_lines:
+            return ""
+        first = raw_lines[0]
+        indented = "\n".join(f"  {ln}" for ln in raw_lines[1:])
+        return f"\n[토글] {first}\n{indented}\n" if indented else f"\n[토글] {first}\n"
+
+    text = _NOTION_CALLOUT_RE.sub(_callout_repl, text)
+    text = _NOTION_TOGGLE_RE.sub(_toggle_repl, text)
+    text = _NOTION_CALLOUT_RE.sub(_callout_repl, text)
+
+    # Unescape Notion Markdown backslash escapes (\[, \], \_, \|, \~)
+    text = (
+        text.replace("\\[", "[")
+        .replace("\\]", "]")
+        .replace("\\_", "_")
+        .replace("\\|", "|")
+        .replace("\\~", "~")
+    )
+
+    # Drop empty placeholder agenda section if meeting summary already exists
+    if "## Action Items" in text or "## Summary" in text:
+        text = re.sub(r"##\s*회의 아젠다\s*\n+-\s*작성중\s*", "", text)
+
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    return text
 
 
 def extract_doc_metadata(body_clean: str, title: str = "") -> tuple[dict[str, str], str]:
@@ -68,7 +248,7 @@ def extract_doc_metadata(body_clean: str, title: str = "") -> tuple[dict[str, st
             continue
         break
 
-    cleaned_body = "\n".join(lines[idx:]).lstrip("\n")
+    cleaned_body = normalize_notion_markdown("\n".join(lines[idx:]).lstrip("\n"))
     return meta, cleaned_body
 
 
@@ -79,6 +259,8 @@ def plain_markdown_excerpt(body_clean: str, max_len: int = 180) -> str:
     for raw_line in stripped.splitlines():
         s = raw_line.strip()
         if not s or _HR_RE.match(s) or _TABLE_SEP_RE.match(s) or s.startswith("```"):
+            continue
+        if s.startswith("[토글] 회의록 작성 원칙") or s == "회의록 원칙":
             continue
         s = re.sub(r"^#{1,6}\s+", "", s)
         s = re.sub(r"^>\s?", "", s)
@@ -116,17 +298,14 @@ def _render_inline(raw_text: str) -> str:
         )
 
     def _bad_link_sub(m: re.Match[str]) -> str:
-        # Neutralize non-http(s) Markdown links like javascript: or data:
         return html.escape(m.group(1), quote=True)
 
-    # Extract code spans & Markdown links before escaping
     work = _INLINE_CODE_RE.sub(_code_sub, raw_text)
     work = _MD_LINK_RE.sub(_link_sub, work)
     work = _BAD_MD_LINK_RE.sub(_bad_link_sub, work)
 
     escaped = html.escape(work, quote=True)
 
-    # Auto-link bare http(s) URLs that weren't inside stashed links/code
     def _bare_sub(m: re.Match[str]) -> str:
         raw_url = m.group(1)
         clean_url = raw_url.rstrip(".,;:!?")
@@ -164,7 +343,6 @@ def _collect_indented_children(lines: list[str], start_idx: int) -> tuple[list[s
     while i < len(lines):
         raw = lines[i]
         if not raw.strip():
-            # Include blank line only if next non-blank line is also indented
             if (i + 1) < len(lines) and (lines[i + 1].startswith("  ") or lines[i + 1].startswith("\t")):
                 children.append("")
                 i += 1
@@ -194,14 +372,50 @@ def _is_block_boundary(lines: list[str], idx: int) -> bool:
     return False
 
 
+_STANDALONE_SECTION_LABELS: frozenset[str] = frozenset(
+    {
+        "목적",
+        "배경",
+        "전제",
+        "체크리스트",
+        "결론",
+        "결정사항",
+        "결정 사항",
+        "액션 아이템",
+        "참고자료",
+        "참고 사항",
+        "진행 현황",
+        "주요 내용",
+        "요약",
+    }
+)
+
+
 def render_markdown_to_safe_html(md_text: str) -> dict[str, Any]:
-    """Convert Notion-flavored Markdown into strict-CSP safe HTML + Table of Contents."""
+    """Convert Notion-flavored Markdown into strict-CSP safe HTML + Table of Contents + reading stats."""
+    normalized = normalize_notion_markdown(md_text)
+    raw_lines = normalized.splitlines()
+    todo_done = 0
+    todo_total = 0
+    for ln in raw_lines:
+        m_td = _TODO_RE.match(ln)
+        if m_td:
+            todo_total += 1
+            if m_td.group(2).lower() == "x":
+                todo_done += 1
+
+    char_cnt = len(re.sub(r"\s+", "", normalized))
+    reading_min = max(1, round(char_cnt / 500))
+
     toc: list[dict[str, Any]] = []
-    html_text = _render_blocks(
-        md_text.replace("\r\n", "\n").replace("\r", "\n").splitlines(),
-        toc=toc,
-    )
-    return {"html": html_text, "toc": toc}
+    html_text = _render_blocks(raw_lines, toc=toc)
+    return {
+        "html": html_text,
+        "toc": toc,
+        "todo_done": todo_done,
+        "todo_total": todo_total,
+        "reading_minutes": reading_min,
+    }
 
 
 def _render_blocks(lines: list[str], *, toc: list[dict[str, Any]]) -> str:
@@ -240,7 +454,7 @@ def _render_blocks(lines: list[str], *, toc: list[dict[str, Any]]) -> str:
             i += 1
             continue
 
-        # 3. Headings
+        # 3. Headings (plus standalone Notion section labels like '목적', '체크리스트')
         m_head = _HEADING_RE.match(stripped)
         if m_head:
             level = len(m_head.group(1))
@@ -248,6 +462,13 @@ def _render_blocks(lines: list[str], *, toc: list[dict[str, Any]]) -> str:
             sec_id = f"sec-{len(toc) + 1}"
             toc.append({"id": sec_id, "level": level, "text": text})
             parts.append(f'<h{level} id="{sec_id}" class="md-h{level}">{_render_inline(text)}</h{level}>')
+            i += 1
+            continue
+
+        if stripped in _STANDALONE_SECTION_LABELS and ((i + 1) >= n or not lines[i + 1].strip()):
+            sec_id = f"sec-{len(toc) + 1}"
+            toc.append({"id": sec_id, "level": 3, "text": stripped})
+            parts.append(f'<h3 id="{sec_id}" class="md-h3">{_render_inline(stripped)}</h3>')
             i += 1
             continue
 
@@ -314,10 +535,13 @@ def _render_blocks(lines: list[str], *, toc: list[dict[str, Any]]) -> str:
                 parts.append(f'<blockquote class="md-quote">{inner}</blockquote>')
             continue
 
-        # 8. Checklist (- [x] / - [ ])
+        # 8. Checklist (- [x] / - [ ]) — merges items separated by single blank lines
         if _TODO_RE.match(raw):
             todo_items: list[str] = []
             while i < n:
+                if not lines[i].strip() and (i + 1) < n and _TODO_RE.match(lines[i + 1]):
+                    i += 1
+                    continue
                 m_td = _TODO_RE.match(lines[i])
                 if not m_td:
                     break
@@ -334,10 +558,13 @@ def _render_blocks(lines: list[str], *, toc: list[dict[str, Any]]) -> str:
             parts.append(f'<ul class="md-checklist">{"".join(todo_items)}</ul>')
             continue
 
-        # 9. Bulleted List (- / *)
+        # 9. Bulleted List (- / *) — merges items separated by single blank lines
         if _UL_RE.match(raw):
             ul_items: list[str] = []
             while i < n:
+                if not lines[i].strip() and (i + 1) < n and _UL_RE.match(lines[i + 1]) and not _TODO_RE.match(lines[i + 1]):
+                    i += 1
+                    continue
                 m_ul = _UL_RE.match(lines[i])
                 if not m_ul or _TODO_RE.match(lines[i]):
                     break
@@ -352,6 +579,9 @@ def _render_blocks(lines: list[str], *, toc: list[dict[str, Any]]) -> str:
         if _OL_RE.match(raw):
             ol_items: list[str] = []
             while i < n:
+                if not lines[i].strip() and (i + 1) < n and _OL_RE.match(lines[i + 1]):
+                    i += 1
+                    continue
                 m_ol = _OL_RE.match(lines[i])
                 if not m_ol:
                     break

@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import ipaddress
 import uuid
 from typing import Any
 from urllib.parse import urlparse
 
-from apps.core.phi_gate import scan_text_for_phi
+from apps.core.phi_gate import _redact_inline_phi, scan_text_for_phi
 from apps.db.store import DatabaseStore, utc_iso
 
 OFFICIAL_ALLOWED_HOSTS: frozenset[str] = frozenset(
@@ -21,14 +22,28 @@ OFFICIAL_ALLOWED_HOSTS: frozenset[str] = frozenset(
 
 
 def validate_official_url(url: str) -> str:
-    """Enforce HTTPS and official vendor host allowlist (R5 boundary, anti-SSRF)."""
-    parsed = urlparse(url.strip())
+    """Enforce HTTPS, no userinfo/non-443 port, no private IPs, and official host allowlist."""
+    cleaned = url.strip()
+    parsed = urlparse(cleaned)
     if parsed.scheme.lower() != "https":
         raise ValueError(f"unofficial_or_insecure_scheme:{parsed.scheme or 'none'}")
-    host = (parsed.hostname or "").lower()
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("url_userinfo_forbidden")
+    if parsed.port not in (None, 443):
+        raise ValueError(f"disallowed_connector_port:{parsed.port}")
+    host = (parsed.hostname or "").rstrip(".").lower()
+    if not host:
+        raise ValueError("unofficial_connector_host:empty")
+    try:
+        ip = ipaddress.ip_address(host)
+        if not ip.is_global:
+            raise ValueError(f"private_ip_forbidden:{host}")
+    except ValueError as exc:
+        if str(exc).startswith("private_ip_forbidden:"):
+            raise
     if host not in OFFICIAL_ALLOWED_HOSTS:
-        raise ValueError(f"unofficial_connector_host:{host or 'empty'}")
-    return url.strip()
+        raise ValueError(f"unofficial_connector_host:{host}")
+    return cleaned
 
 
 def assert_no_phi_outbound(text: str, *, channel: str) -> str:
@@ -109,8 +124,9 @@ def record_messenger_event(
     response_text: str,
     decision_code: str,
 ) -> dict[str, Any]:
-    """Run fail-closed outbound PHI check and persist unified messenger inbox event."""
+    """Run fail-closed outbound PHI check, redact inbound text, and persist unified messenger event."""
     assert_no_phi_outbound(response_text, channel=channel)
+    redacted_req, _ = _redact_inline_phi(request_text[:500])
     evt_id = f"msg_{uuid.uuid4().hex[:12]}"
     created_at = utc_iso()
     sql = (
@@ -131,7 +147,7 @@ def record_messenger_event(
                 "ext_uid": external_user_id,
                 "uid": user_id,
                 "cmd": command,
-                "req_text": request_text[:500],
+                "req_text": redacted_req,
                 "resp_text": response_text[:2000],
                 "code": decision_code,
                 "created_at": created_at,
@@ -145,7 +161,7 @@ def record_messenger_event(
         "external_user_id": external_user_id,
         "user_id": user_id,
         "command": command,
-        "request_text": request_text[:500],
+        "request_text": redacted_req,
         "response_text": response_text[:2000],
         "decision_code": decision_code,
         "created_at": created_at,

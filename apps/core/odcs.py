@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import ast
+import math
 import re
 from pathlib import Path
 from typing import Any
@@ -146,30 +148,49 @@ def validate_odcs_contract(contract: dict[str, Any]) -> list[str]:
     return errors
 
 
-def _eval_linear_expr(expr: str, row: dict[str, Any]) -> float:
-    """Safely evaluate simple `col_a + col_b - col_c` arithmetic using linear token scanning."""
-    tokens = re.findall(r"[A-Za-z_][A-Za-z0-9_]*|[+-]", expr.strip())
-    if not tokens:
-        raise ValueError(f"Empty expression: {expr}")
+def _eval_ast_node(node: ast.AST, row: dict[str, Any]) -> float:
+    if isinstance(node, ast.Expression):
+        return _eval_ast_node(node.body, row)
+    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+        val = float(node.value)
+        if not math.isfinite(val):
+            raise ValueError("Non-finite constant in formula")
+        return val
+    if isinstance(node, ast.Name):
+        if node.id not in row:
+            raise KeyError(f"Missing column in formula: {node.id}")
+        val = float(row[node.id])
+        if not math.isfinite(val):
+            raise ValueError(f"Non-finite column value: {node.id}")
+        return val
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+        operand = _eval_ast_node(node.operand, row)
+        return operand if isinstance(node.op, ast.UAdd) else -operand
+    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub, ast.Mult, ast.Div)):
+        left = _eval_ast_node(node.left, row)
+        right = _eval_ast_node(node.right, row)
+        if isinstance(node.op, ast.Add):
+            return left + right
+        if isinstance(node.op, ast.Sub):
+            return left - right
+        if isinstance(node.op, ast.Mult):
+            return left * right
+        if abs(right) < 1e-12:
+            raise ValueError("Division by zero in formula")
+        return left / right
+    raise ValueError(f"Disallowed expression node: {type(node).__name__}")
 
-    total = 0.0
-    sign = 1.0
-    expect_operand = True
-    for tok in tokens:
-        if tok in ("+", "-"):
-            if expect_operand:
-                if tok == "-":
-                    sign *= -1.0
-                continue
-            sign = 1.0 if tok == "+" else -1.0
-            expect_operand = True
-        else:
-            if tok not in row:
-                raise KeyError(f"Missing column in formula: {tok}")
-            total += sign * float(row[tok])
-            sign = 1.0
-            expect_operand = False
-    return total
+
+def _eval_linear_expr(expr: str, row: dict[str, Any]) -> float:
+    """Safely evaluate arithmetic formulas using a strict ast.parse whitelist."""
+    cleaned = expr.strip()
+    if not cleaned:
+        raise ValueError(f"Empty expression: {expr}")
+    try:
+        tree = ast.parse(cleaned, mode="eval")
+    except SyntaxError as exc:
+        raise ValueError(f"Invalid formula syntax: {expr}") from exc
+    return _eval_ast_node(tree, row)
 
 
 def _check_formula_identity(expr: str, row: dict[str, Any], tolerance: float) -> bool:
@@ -220,7 +241,9 @@ def run_dq_checks(rows: list[dict[str, Any]], contract: dict[str, Any]) -> dict[
                 except (TypeError, ValueError):
                     failures.append(f"row_{idx}:non_numeric:{col}")
                     continue
-                if num < 0:
+                if not math.isfinite(num):
+                    failures.append(f"row_{idx}:non_finite:{col}={num}")
+                elif num < 0:
                     failures.append(f"row_{idx}:negative_value:{col}={num}")
                 else:
                     passed += 1

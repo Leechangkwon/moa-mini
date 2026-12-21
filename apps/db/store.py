@@ -8,6 +8,7 @@ import json
 import re
 import secrets
 import sqlite3
+import threading
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -99,16 +100,18 @@ class DatabaseStore:
 
     def __init__(self, db_path: Path) -> None:
         self.db_path = Path(db_path)
+        self._write_lock = threading.RLock()
 
     @contextmanager
     def connection(self) -> Iterator[sqlite3.Connection]:
-        """Open a WAL-enabled connection, commit/rollback atomically, and always close."""
+        """Open a SQLite connection with busy timeout, commit/rollback atomically, and always close."""
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(str(self.db_path), timeout=30.0)
         conn.row_factory = sqlite3.Row
         try:
             conn.execute("PRAGMA foreign_keys = ON;")
-            conn.execute("PRAGMA journal_mode = WAL;")
+            conn.execute("PRAGMA busy_timeout = 30000;")
+            conn.execute("PRAGMA synchronous = NORMAL;")
             yield conn
             conn.commit()
         except Exception:
@@ -117,9 +120,31 @@ class DatabaseStore:
         finally:
             conn.close()
 
+    @contextmanager
+    def write_connection(self) -> Iterator[sqlite3.Connection]:
+        """Open a serialized BEGIN IMMEDIATE write transaction (prevents audit chain & OTP races)."""
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        with self._write_lock:
+            conn = sqlite3.connect(str(self.db_path), timeout=30.0, isolation_level=None)
+            conn.row_factory = sqlite3.Row
+            try:
+                conn.execute("PRAGMA foreign_keys = ON;")
+                conn.execute("PRAGMA busy_timeout = 30000;")
+                conn.execute("PRAGMA synchronous = NORMAL;")
+                conn.execute("BEGIN IMMEDIATE")
+                yield conn
+                conn.execute("COMMIT")
+            except Exception:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise
+            finally:
+                conn.close()
+
     def init_schema(self) -> None:
-        """Create tables, FTS5 virtual table, and indexes idempotently."""
+        """Create tables, FTS5 virtual table, triggers, and indexes idempotently."""
         with self.connection() as conn:
+            conn.execute("PRAGMA journal_mode = WAL;")
             conn.executescript(SCHEMA_SQL)
             audit_cols = {
                 str(r["name"])
@@ -143,6 +168,118 @@ class DatabaseStore:
                 conn.execute("ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0")
             if "last_login_at" not in user_cols:
                 conn.execute("ALTER TABLE users ADD COLUMN last_login_at TEXT")
+            otp_cols = {
+                str(r["name"])
+                for r in conn.execute("PRAGMA table_info(messenger_otp_challenges)").fetchall()
+            }
+            if "attempts" not in otp_cols:
+                conn.execute("ALTER TABLE messenger_otp_challenges ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
+            mkt_cols = {
+                str(r["name"])
+                for r in conn.execute("PRAGMA table_info(market_datasets)").fetchall()
+            }
+            if mkt_cols:
+                if "category_code" not in mkt_cols:
+                    conn.execute(
+                        "ALTER TABLE market_datasets ADD COLUMN category_code TEXT NOT NULL DEFAULT 'clinical_billing'"
+                    )
+                if "source_channel" not in mkt_cols:
+                    conn.execute(
+                        "ALTER TABLE market_datasets ADD COLUMN source_channel TEXT NOT NULL DEFAULT 'CSV·원장'"
+                    )
+                if "refresh_cycle" not in mkt_cols:
+                    conn.execute(
+                        "ALTER TABLE market_datasets ADD COLUMN refresh_cycle TEXT NOT NULL DEFAULT '일별'"
+                    )
+                if "tags_json" not in mkt_cols:
+                    conn.execute(
+                        "ALTER TABLE market_datasets ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]'"
+                    )
+                if "lifecycle_status" not in mkt_cols:
+                    conn.execute(
+                        "ALTER TABLE market_datasets ADD COLUMN lifecycle_status TEXT NOT NULL DEFAULT 'active'"
+                    )
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_market_datasets_taxonomy "
+                    "ON market_datasets(lifecycle_status, category_code, owner_dept_code)"
+                )
+            node_cols = {
+                str(r["name"])
+                for r in conn.execute("PRAGMA table_info(archive_nodes)").fetchall()
+            }
+            if node_cols:
+                if "file_ext" not in node_cols:
+                    conn.execute("ALTER TABLE archive_nodes ADD COLUMN file_ext TEXT NOT NULL DEFAULT ''")
+                if "bronze_rel_path" not in node_cols:
+                    conn.execute("ALTER TABLE archive_nodes ADD COLUMN bronze_rel_path TEXT NOT NULL DEFAULT ''")
+                if "is_trashed" not in node_cols:
+                    conn.execute("ALTER TABLE archive_nodes ADD COLUMN is_trashed INTEGER NOT NULL DEFAULT 0")
+                if "trashed_at" not in node_cols:
+                    conn.execute("ALTER TABLE archive_nodes ADD COLUMN trashed_at TEXT")
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_archive_nodes_trash "
+                    "ON archive_nodes(is_trashed, parent_id, updated_at DESC)"
+                )
+                ordered_node_cols = [
+                    str(r["name"])
+                    for r in conn.execute("PRAGMA table_info(archive_nodes)").fetchall()
+                ]
+                if ordered_node_cols and ordered_node_cols[-1] != "content_json":
+                    conn.commit()
+                    conn.execute("PRAGMA foreign_keys = OFF;")
+                    conn.execute("BEGIN IMMEDIATE;")
+                    conn.execute(
+                        "CREATE TABLE archive_nodes_reordered ("
+                        "id TEXT PRIMARY KEY, "
+                        "parent_id TEXT REFERENCES archive_nodes(id) ON DELETE CASCADE, "
+                        "node_kind TEXT NOT NULL, "
+                        "name TEXT NOT NULL, "
+                        "summary TEXT NOT NULL DEFAULT '', "
+                        "owner_user_id TEXT NOT NULL, "
+                        "visibility TEXT NOT NULL DEFAULT 'restricted', "
+                        "dept_code TEXT NOT NULL DEFAULT '', "
+                        "sensitivity TEXT NOT NULL DEFAULT 'L3_INTERNAL', "
+                        "mime_type TEXT NOT NULL DEFAULT '', "
+                        "size_bytes INTEGER NOT NULL DEFAULT 0, "
+                        "current_version INTEGER NOT NULL DEFAULT 1, "
+                        "is_locked INTEGER NOT NULL DEFAULT 0, "
+                        "lineage_sha256 TEXT NOT NULL DEFAULT '', "
+                        "file_ext TEXT NOT NULL DEFAULT '', "
+                        "bronze_rel_path TEXT NOT NULL DEFAULT '', "
+                        "is_trashed INTEGER NOT NULL DEFAULT 0, "
+                        "trashed_at TEXT, "
+                        "created_at TEXT NOT NULL, "
+                        "updated_at TEXT NOT NULL, "
+                        "content_json TEXT NOT NULL DEFAULT '{}'"
+                        ")"
+                    )
+                    conn.execute(
+                        "INSERT INTO archive_nodes_reordered ("
+                        "id, parent_id, node_kind, name, summary, owner_user_id, visibility, dept_code, "
+                        "sensitivity, mime_type, size_bytes, current_version, is_locked, lineage_sha256, "
+                        "file_ext, bronze_rel_path, is_trashed, trashed_at, created_at, updated_at, content_json"
+                        ") SELECT "
+                        "id, parent_id, node_kind, name, summary, owner_user_id, visibility, dept_code, "
+                        "sensitivity, mime_type, size_bytes, current_version, is_locked, lineage_sha256, "
+                        "file_ext, bronze_rel_path, is_trashed, trashed_at, created_at, updated_at, content_json "
+                        "FROM archive_nodes"
+                    )
+                    conn.execute("DROP TABLE archive_nodes")
+                    conn.execute("ALTER TABLE archive_nodes_reordered RENAME TO archive_nodes")
+                    conn.execute(
+                        "CREATE INDEX IF NOT EXISTS idx_archive_nodes_parent "
+                        "ON archive_nodes(parent_id, node_kind, name)"
+                    )
+                    conn.execute(
+                        "CREATE INDEX IF NOT EXISTS idx_archive_nodes_owner "
+                        "ON archive_nodes(owner_user_id, visibility, updated_at DESC)"
+                    )
+                    conn.execute(
+                        "CREATE INDEX IF NOT EXISTS idx_archive_nodes_trash "
+                        "ON archive_nodes(is_trashed, parent_id, updated_at DESC)"
+                    )
+                    conn.commit()
+                    conn.execute("PRAGMA foreign_keys = ON;")
 
     def upsert_user(
         self,
@@ -528,8 +665,12 @@ class DatabaseStore:
         current = now or utc_now()
         token_hash = hash_session_token(raw_token)
         sql = (
-            "SELECT token_hash, user_id, csrf_token, reauth_at, expires_at "
-            "FROM sessions WHERE token_hash = :token_hash"
+            "SELECT s.token_hash, s.user_id, s.csrf_token, s.reauth_at, s.expires_at, "
+            "u.display_name, u.role, u.allowed_entities_json, u.allowed_domains_json, "
+            "u.is_active, u.expires_at AS user_expires_at, u.must_change_password "
+            "FROM sessions s "
+            "JOIN users u ON u.user_id = s.user_id "
+            "WHERE s.token_hash = :token_hash"
         )
         with self.connection() as conn:
             row = conn.execute(sql, {"token_hash": token_hash}).fetchone()
@@ -544,25 +685,27 @@ class DatabaseStore:
         reauth_fresh = (
             reauth_dt is not None and (current - reauth_dt) < timedelta(minutes=REAUTH_TTL_MINUTES)
         )
-        principal = self.get_user_principal(row["user_id"], reauth_fresh=reauth_fresh)
-        if principal is None or not principal.is_active:
+        principal = UserPrincipal(
+            user_id=str(row["user_id"]),
+            role=Role(str(row["role"])),
+            allowed_entities=frozenset(json.loads(str(row["allowed_entities_json"]))),
+            allowed_domains=frozenset(json.loads(str(row["allowed_domains_json"]))),
+            is_active=bool(row["is_active"]),
+            expires_at=parse_iso(row["user_expires_at"]),
+            reauth_fresh=reauth_fresh,
+        )
+        if not principal.is_active:
             return None
         if principal.expires_at is not None and current >= principal.expires_at:
             return None
 
-        with self.connection() as conn:
-            u_flag = conn.execute(
-                "SELECT must_change_password FROM users WHERE user_id = :uid LIMIT 1",
-                {"uid": principal.user_id},
-            ).fetchone()
-
         return {
             "token_hash": row["token_hash"],
             "user": principal,
-            "display_name": self.get_user_display(principal.user_id),
+            "display_name": str(row["display_name"]),
             "csrf_token": str(row["csrf_token"]),
             "reauth_fresh": reauth_fresh,
-            "must_change_password": bool(u_flag["must_change_password"]) if u_flag else False,
+            "must_change_password": bool(row["must_change_password"]),
         }
 
     def mark_reauth(
@@ -682,40 +825,45 @@ class DatabaseStore:
         decision_code: str,
         detail: dict[str, Any] | None = None,
     ) -> None:
-        """Persist an immutable audit log record."""
-        with self.connection() as conn:
+        """Persist an immutable audit log record under a serialized write transaction."""
+        with self.write_connection() as conn:
             self._insert_audit(conn, actor_user_id, action, target_type, target_id, decision_code, detail or {})
 
     def verify_audit_chain(self) -> dict[str, Any]:
-        """Verify SHA-256 hash chain integrity across all audit_logs rows."""
+        """Verify SHA-256 hash chain integrity across audit_logs via bounded streaming fetch."""
         sql = (
             "SELECT id, actor_user_id, action, target_type, target_id, decision_code, "
             "detail_json, created_at, prev_hash, entry_hash "
             "FROM audit_logs ORDER BY id ASC"
         )
-        with self.connection() as conn:
-            rows = conn.execute(sql).fetchall()
-
         expected_prev = "GENESIS"
-        for r in rows:
-            row_id = int(r["id"])
-            if str(r["prev_hash"]) != expected_prev:
-                return {"valid": False, "count": len(rows), "broken_id": row_id}
-            expected_hash = self._compute_audit_hash(
-                expected_prev,
-                str(r["actor_user_id"]),
-                str(r["action"]),
-                str(r["target_type"]),
-                str(r["target_id"]),
-                str(r["decision_code"]),
-                str(r["detail_json"]),
-                str(r["created_at"]),
-            )
-            if not hmac.compare_digest(str(r["entry_hash"]), expected_hash):
-                return {"valid": False, "count": len(rows), "broken_id": row_id}
-            expected_prev = expected_hash
+        checked = 0
+        with self.connection() as conn:
+            cur = conn.execute(sql)
+            while True:
+                batch = cur.fetchmany(500)
+                if not batch:
+                    break
+                for r in batch:
+                    checked += 1
+                    row_id = int(r["id"])
+                    if str(r["prev_hash"]) != expected_prev:
+                        return {"valid": False, "count": checked, "broken_id": row_id}
+                    expected_hash = self._compute_audit_hash(
+                        expected_prev,
+                        str(r["actor_user_id"]),
+                        str(r["action"]),
+                        str(r["target_type"]),
+                        str(r["target_id"]),
+                        str(r["decision_code"]),
+                        str(r["detail_json"]),
+                        str(r["created_at"]),
+                    )
+                    if not hmac.compare_digest(str(r["entry_hash"]), expected_hash):
+                        return {"valid": False, "count": checked, "broken_id": row_id}
+                    expected_prev = expected_hash
 
-        return {"valid": True, "count": len(rows), "broken_id": None}
+        return {"valid": True, "count": checked, "broken_id": None}
 
     def list_recent_audits(self, limit: int = 20) -> list[dict[str, Any]]:
         """Read latest audit entries for executive/admin observability."""
@@ -926,6 +1074,15 @@ class DatabaseStore:
         if role == Role.SUPER_ADMIN and actor.role != Role.SUPER_ADMIN:
             self.log_audit(actor.user_id, "admin_create_user", "user", user_id, "deny:super_admin_only", {})
             return (False, "deny:super_admin_only")
+        if actor.role != Role.SUPER_ADMIN:
+            if "*" in allowed_entities and "*" not in actor.allowed_entities:
+                self.log_audit(actor.user_id, "admin_create_user", "user", user_id, "deny:privilege_escalation", {})
+                return (False, "deny:privilege_escalation")
+            if ("confidential" in allowed_domains or "*" in allowed_domains) and (
+                "*" not in actor.allowed_domains and "confidential" not in actor.allowed_domains
+            ):
+                self.log_audit(actor.user_id, "admin_create_user", "user", user_id, "deny:privilege_escalation", {})
+                return (False, "deny:privilege_escalation")
 
         clean_uid = user_id.strip()
         clean_name = display_name.strip() or clean_uid
@@ -1006,7 +1163,7 @@ class DatabaseStore:
         if reset_password is not None and reset_password != "" and len(reset_password) < 8:
             return (False, "deny:password_too_short")
 
-        with self.connection() as conn:
+        with self.write_connection() as conn:
             cur_row = conn.execute(
                 "SELECT role, password_salt, password_hash, failed_attempts, locked_until, must_change_password FROM users WHERE user_id = :uid",
                 {"uid": clean_uid},
@@ -1017,6 +1174,15 @@ class DatabaseStore:
             if (cur_role == Role.SUPER_ADMIN or role == Role.SUPER_ADMIN) and actor.role != Role.SUPER_ADMIN:
                 self._insert_audit(conn, actor.user_id, "admin_update_user", "user", clean_uid, "deny:super_admin_only", {})
                 return (False, "deny:super_admin_only")
+            if actor.role != Role.SUPER_ADMIN:
+                if "*" in allowed_entities and "*" not in actor.allowed_entities:
+                    self._insert_audit(conn, actor.user_id, "admin_update_user", "user", clean_uid, "deny:privilege_escalation", {})
+                    return (False, "deny:privilege_escalation")
+                if ("confidential" in allowed_domains or "*" in allowed_domains) and (
+                    "*" not in actor.allowed_domains and "confidential" not in actor.allowed_domains
+                ):
+                    self._insert_audit(conn, actor.user_id, "admin_update_user", "user", clean_uid, "deny:privilege_escalation", {})
+                    return (False, "deny:privilege_escalation")
 
             salt_hex = str(cur_row["password_salt"])
             pw_hash_hex = str(cur_row["password_hash"])
@@ -1054,6 +1220,8 @@ class DatabaseStore:
                     "uid": clean_uid,
                 },
             )
+            if reset_password or not is_active:
+                conn.execute("DELETE FROM sessions WHERE user_id = :uid", {"uid": clean_uid})
             self._insert_audit(
                 conn,
                 actor.user_id,

@@ -22,7 +22,7 @@ def build_synthetic_figma_files() -> list[dict[str, Any]]:
             "id": "fg_ir_deck_slide04",
             "title": "피그마 IR 티저 슬라이드 04 — MSO 재무 하이라이트",
             "text_layers": [
-                "TU Emerald & Champagne Gold (visual-ir-v3)",
+                "ZERONATE TU & MARTH v1.9 Design System",
                 "MSO Net Revenue 표기값: ₩1,950,000,000 (디자이너 수기 초안)",
                 "EBITDA Margin & Unit Economics",
             ],
@@ -84,6 +84,8 @@ def sync_figma_designs(
             continue
         file_id = str(item["id"])
         sens = Sensitivity(str(item.get("sensitivity", Sensitivity.L3_INTERNAL.value)))
+        if sens == Sensitivity.L0_BRONZE_PHI:
+            raise ValueError("bronze_phi_forbidden_in_figma_sync")
         title = str(item.get("title", file_id))
         layers = [str(x) for x in item.get("text_layers", [])]
         body_text = "\n".join(layers)

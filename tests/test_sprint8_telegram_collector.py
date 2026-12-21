@@ -10,7 +10,6 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 import pytest
-
 from apps.archive.search import get_archive_item, search_archive
 from apps.connectors.base import validate_official_url
 from apps.connectors.collector import get_collector_stats
@@ -23,8 +22,8 @@ from apps.connectors.telegram import (
     load_telegram_bot_token,
     save_telegram_bot_token,
     sync_telegram_updates,
-    test_telegram_bot_live as verify_telegram_bot_live,
 )
+from apps.connectors.telegram import test_telegram_bot_live as verify_telegram_bot_live
 from apps.core.paths import AppPaths
 from apps.core.phi_gate import scan_text_for_phi
 from apps.db.seed import DEFAULT_DEMO_PASSWORD, DEFAULT_DEMO_SALT, seed_demo_workspace

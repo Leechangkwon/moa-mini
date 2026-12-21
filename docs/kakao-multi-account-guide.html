@@ -1,0 +1,414 @@
+<!DOCTYPE html>
+<html lang="ko" data-theme="light" data-contrast="normal">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>카카오톡 무료 AI 비서 원리 및 1기기 다중 연동 16:9 브리프 — MOA-Mini</title>
+  <link rel="icon" type="image/png" href="../web/assets/favicon-32x32.png">
+  <link rel="stylesheet" href="./kakao-multi-account-guide.css">
+  <script src="./kakao-multi-account-guide.js" defer></script>
+</head>
+<body>
+  <div id="deck-root" class="deck-16x9" data-sim-paused="false">
+    <div class="slide-accent-bar" aria-hidden="true"></div>
+
+    <!-- Band 1: Header & 7-View Switcher -->
+    <header class="moa-nav" role="banner">
+      <a class="moa-nav__brand" href="#overview" data-view-jump="overview">
+        <img class="brand-logo-tu" src="../web/assets/logo-tu.svg" alt="TU Dental Clinic">
+        <img class="brand-logo-marth" src="../web/assets/logo-marth.svg" alt="MARTH">
+        <span class="brand-divider" aria-hidden="true"></span>
+        <span>
+          <span class="brand-wordmark">ZERONATE</span>
+          <span class="moa-nav__brand-sub">MOA-MINI 16:9 BRIEF</span>
+        </span>
+      </a>
+
+      <nav class="moa-nav__links no-print" aria-label="16:9 화면 전환">
+        <button type="button" class="btn btn--compact nav-tab" data-view="overview" aria-current="page">통합 16:9 보드</button>
+        <button type="button" class="btn btn--compact nav-tab" data-view="background">01 배경·목적</button>
+        <button type="button" class="btn btn--compact nav-tab" data-view="principle">02 동작 원리</button>
+        <button type="button" class="btn btn--compact nav-tab" data-view="prereq">03 필수 준비물</button>
+        <button type="button" class="btn btn--compact nav-tab" data-view="simulator">04 다중 연동</button>
+        <button type="button" class="btn btn--compact nav-tab" data-view="howto">05 5단계 구축</button>
+        <button type="button" class="btn btn--compact nav-tab" data-view="governance">06 한계·R5</button>
+      </nav>
+
+      <div class="moa-nav__actions no-print">
+        <button type="button" class="btn btn--compact" data-action="toggle-theme" aria-pressed="false">MARTH 다크</button>
+        <button type="button" class="btn btn--compact" data-action="toggle-contrast" aria-pressed="false">고대비</button>
+        <button type="button" class="btn btn--compact" data-action="print-doc">인쇄</button>
+      </div>
+    </header>
+
+    <!-- Band 2: Centered Executive Conclusion Strip -->
+    <section class="hero-strip" aria-label="현재 화면 핵심 결론">
+      <div class="hero-strip__controls no-print">
+        <button type="button" class="btn btn--compact" data-action="prev-view">이전</button>
+        <button type="button" class="btn btn--compact" data-action="next-view">다음</button>
+      </div>
+
+      <div class="hero-strip__center">
+        <span id="stage-kicker" class="hero-strip__kicker">OVERVIEW · KAKAOTALK FREE AI AGENT &amp; MULTI-ACCOUNT</span>
+        <h1 id="stage-headline" class="hero-strip__title">기본 설치는 기기당 1계정이지만 OS 공간 격리와 방 분기로 단일 기기 다중 연동이 가능합니다</h1>
+        <div id="stage-subline" class="hero-strip__sub clause-group">
+          <span class="clause">공식 봇 API가 없는 일반 단톡방에 공기계·GAS·Gemini로 무료 AI 비서를 붙이고 다계정·다중 방으로 확장하는 전체 논리입니다.</span>
+        </div>
+      </div>
+
+      <div class="hero-strip__controls no-print">
+        <button type="button" class="btn btn--primary" data-action="toggle-sim" aria-pressed="false">패킷 흐름 일시정지</button>
+      </div>
+    </section>
+
+    <!-- Band 3: Dynamic 16:9 Stage (7 Views) -->
+    <main class="deck-stage" role="main">
+      <!-- View 1: 통합 16:9 보드 -->
+      <section data-view-panel="overview" class="view-panel" aria-label="통합 16:9 보드">
+        <div class="overview-grid">
+          <article class="bento-card">
+            <span class="chip chip--gold">01 · 배경과 목적</span>
+            <h2 class="bento-card__title">공식 API 없는 단톡방에 무료 실행형 AI를 심습니다</h2>
+            <div class="clause-group">
+              <span class="clause">일반 카톡 단톡방에는 무료 챗봇 초대 기능이 없어</span>
+              <span class="clause">남는 공기계와 구글 무료 클라우드(GAS)를 연결해</span>
+              <span class="clause">실시간 검색과 캘린더·시트 등록을 자동 수행합니다.</span>
+            </div>
+            <button type="button" class="btn btn--compact no-print" data-view-jump="background">01 배경 상세 보기</button>
+          </article>
+
+          <article class="bento-card bento-card--accent">
+            <span class="chip chip--gold">02 · 핵심 동작 원리 (실시간 흐름)</span>
+            <h2 class="bento-card__title">상단 알림을 가로채 GAS·Gemini를 거쳐 답장합니다</h2>
+            <div id="overview-mini-rail" class="mini-rail" aria-live="polite"></div>
+            <div id="overview-mini-telemetry" class="clause-group"></div>
+            <button type="button" class="btn btn--compact no-print" data-view-jump="principle">02 원리 시연 보기</button>
+          </article>
+
+          <article class="bento-card">
+            <span class="chip chip--gold">03 · 필수 준비물 4종</span>
+            <h2 class="bento-card__title">공기계·부계정·메신저봇R·구글 계정이 필요합니다</h2>
+            <div class="mini-2x2">
+              <div class="mini-pill">안드로이드 7.0+ (iOS 불가)</div>
+              <div class="mini-pill">부계정 (계정수 = 번호수)</div>
+              <div class="mini-pill">메신저봇R (무료 APK)</div>
+              <div class="mini-pill">구글 계정 (GAS+Gemini)</div>
+            </div>
+            <button type="button" class="btn btn--compact no-print" data-view-jump="prereq">03 수량 계산기 열기</button>
+          </article>
+
+          <article class="bento-card">
+            <span class="chip chip--ok">04 · 1기기 다중 연동 해법</span>
+            <h2 class="bento-card__title">OS 공간 격리 또는 room 분기로 확장합니다</h2>
+            <div class="mini-2x2" id="overview-mode-pills">
+              <button type="button" class="btn btn--compact mini-pill" data-quick-mode="isolated" aria-pressed="true">A. OS 공간 격리 (3계정)</button>
+              <button type="button" class="btn btn--compact mini-pill" data-quick-mode="dual" aria-pressed="false">B. 듀얼 핸들 (2계정)</button>
+              <button type="button" class="btn btn--compact mini-pill" data-quick-mode="multiroom" aria-pressed="false">C. 1계정 다중방 (무유심)</button>
+              <button type="button" class="btn btn--compact mini-pill" data-quick-mode="official" aria-pressed="false">D. 공식 API (MOA R5)</button>
+            </div>
+            <button type="button" class="btn btn--compact no-print" data-view-jump="simulator">04 다중 배선 시뮬레이터</button>
+          </article>
+
+          <article class="bento-card">
+            <span class="chip chip--gold">05 · 5단계 구축 순서</span>
+            <h2 class="bento-card__title">키 발급부터 배포·권한·분기까지 5단계로 끝납니다</h2>
+            <div class="clause-group">
+              <span class="clause">STEP 1 Gemini 키 발급 → STEP 2 GAS 웹앱 배포(모든 사용자)</span>
+              <span class="clause">STEP 3 카톡 [이름+메시지]·배터리 제한 없음 →</span>
+              <span class="clause">STEP 4 다중 분기 코드 적용 → STEP 5 단톡방 실전 검증</span>
+            </div>
+            <button type="button" class="btn btn--compact no-print" data-view-jump="howto">05 단계별 가이드 보기</button>
+          </article>
+
+          <article class="bento-card">
+            <span class="chip chip--danger">06 · 운영 한계 및 MOA-Mini R5</span>
+            <h2 class="bento-card__title">번호·무음·메모리·정지 위험과 R5 기준을 확인합니다</h2>
+            <div class="clause-group">
+              <span class="clause">무음방은 감지 불가하며 3세트 이상 시 RAM 6GB+가 필요합니다.</span>
+              <span class="clause">MOA-Mini 헌법 R5는 비공식 봇을 금지하고</span>
+              <span class="clause">공식 카카오 채널 API와 .txt 내보내기만 허용합니다.</span>
+            </div>
+            <button type="button" class="btn btn--compact no-print" data-view-jump="governance">06 비교표·R5 기준 보기</button>
+          </article>
+        </div>
+      </section>
+
+      <!-- View 2: 01 배경·목적 -->
+      <section data-view-panel="background" class="view-panel" hidden aria-label="01 배경과 목적">
+        <div class="grid-2x2">
+          <article class="card">
+            <span class="chip chip--danger">배경 01 · 해결하려는 문제</span>
+            <h2 class="card__title">일반 카카오톡 단톡방에는 무료 공식 AI 봇 API가 없습니다</h2>
+            <div class="clause-group">
+              <span class="clause">카카오 공식 챗봇은 비즈니스 채널 1:1 대화 위주로 설계되어</span>
+              <span class="clause">스터디방·프로젝트 모임방 같은 일반 단체 채팅방에</span>
+              <span class="clause">외부 AI 비서를 자유롭게 초대해 대화 요약이나 검색을 시키기 어렵습니다.</span>
+            </div>
+            <span class="chip">기존 제약: 공식 단톡방 API 부재</span>
+          </article>
+
+          <article class="card">
+            <span class="chip chip--warn">배경 02 · 인프라 비용 장벽</span>
+            <h2 class="card__title">24시간 PC 구동과 유료 클라우드·포트포워딩 부담이 큽니다</h2>
+            <div class="clause-group">
+              <span class="clause">보통 사설 봇 서버를 구축하려면 집에 PC를 상시 켜두거나</span>
+              <span class="clause">AWS·GCP 클라우드 비용을 내고 ngrok 포트포워딩까지 세팅해야 해</span>
+              <span class="clause">비개발자나 소규모 모임에서는 유지 부담으로 포기하는 경우가 많습니다.</span>
+            </div>
+            <span class="chip">기존 장벽: 서버 비용 + 네트워크 세팅</span>
+          </article>
+
+          <article class="card">
+            <span class="chip chip--ok">목적 03 · 무료 대체 아키텍처</span>
+            <h2 class="card__title">공기계 + Google Apps Script + Gemini로 서버비 0원을 구현합니다</h2>
+            <div class="clause-group">
+              <span class="clause">구형 안드로이드 공기계가 카카오톡 알림 중계 게이트웨이 역할을 맡고</span>
+              <span class="clause">구글 앱스 스크립트(GAS)가 평생 무료 HTTPS 서버리스 백엔드를 제공하며</span>
+              <span class="clause">Gemini API가 웹 검색과 구글 캘린더·시트 등록(Function Calling)을 수행합니다.</span>
+            </div>
+            <span class="chip chip--ok">달성 효과: 서버비 ₩0 · PC 구동 0시간</span>
+          </article>
+
+          <article class="card">
+            <span class="chip chip--gold">핵심 질문 04 · 1기기 다중 확장</span>
+            <h2 class="card__title">기본 1기기 1계정 한계를 넘어 다계정·다중 방을 동시에 운영합니다</h2>
+            <div class="clause-group">
+              <span class="clause">블로그 기본 가이드는 공기계 1대에 봇 계정 1개만 연결하지만</span>
+              <span class="clause">보안폴더·워크프로필·듀얼메신저 또는 room 파라미터 분기를 적용하면</span>
+              <span class="clause">물리 기기 1대로도 여러 계정과 N개 단톡방을 깔끔하게 분리 운영할 수 있습니다.</span>
+            </div>
+            <button type="button" class="btn btn--compact no-print" data-view-jump="principle">다음: 02 동작 원리 보기</button>
+          </article>
+        </div>
+      </section>
+
+      <!-- View 3: 02 동작 원리 -->
+      <section data-view-panel="principle" class="view-panel" hidden aria-label="02 동작 원리">
+        <div class="principle-layout">
+          <div class="toolbar no-print" role="group" aria-label="실전 예시 시나리오 선택">
+            <button type="button" class="btn btn--compact tab-btn" data-demo="calendar" aria-pressed="true">예시 1 · 구글 캘린더 일정 자동 등록</button>
+            <button type="button" class="btn btn--compact tab-btn" data-demo="search" aria-pressed="false">예시 2 · 실시간 날씨·웹 검색 브리핑</button>
+            <button type="button" class="btn btn--compact tab-btn" data-demo="sheet" aria-pressed="false">예시 3 · 단톡방 회비·공지 시트 누적</button>
+          </div>
+
+          <div id="principle-flow-root" class="principle-rail" aria-live="polite"></div>
+
+          <div class="grid-3col">
+            <article id="principle-user-card" class="card"></article>
+            <article id="principle-ai-card" class="card"></article>
+            <article class="card">
+              <span class="chip chip--gold">핵심 원리 · 1계정 제약과 해법</span>
+              <h2 class="card__title">알림창 기반이므로 OS 공간 또는 방 이름으로 분기합니다</h2>
+              <div class="clause-group">
+                <span class="clause">순정 카톡 앱 1개는 단일 계정 알림만 발생시켜 기본은 1기기 1계정입니다.</span>
+                <span class="clause">보안폴더·Island로 앱을 복제하거나 1계정에서 room을 나누면 다중 연동됩니다.</span>
+              </div>
+              <button type="button" class="btn btn--compact no-print" data-view-jump="prereq">다음: 03 필수 준비물 보기</button>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- View 4: 03 필수 준비물 -->
+      <section data-view-panel="prereq" class="view-panel" hidden aria-label="03 필수 준비물">
+        <div class="prereq-layout">
+          <div class="toolbar no-print" role="group" aria-label="운영 목표별 필요 수량 계산">
+            <button type="button" class="btn btn--compact tab-btn" data-goal="basic" aria-pressed="false">목표 1 · 입문 기본형 (1계정 1방)</button>
+            <button type="button" class="btn btn--compact tab-btn" data-goal="multiroom" aria-pressed="false">목표 2 · 가성비 (1계정 다중방)</button>
+            <button type="button" class="btn btn--compact tab-btn" data-goal="dual" aria-pressed="false">목표 3 · 실용 2계정 (듀얼 메신저)</button>
+            <button type="button" class="btn btn--compact tab-btn" data-goal="isolated" aria-pressed="true">목표 4 · 완전 분리 (3계정 격리)</button>
+          </div>
+
+          <div id="prereq-calc-root" class="grid-4col" aria-live="polite"></div>
+
+          <div class="grid-4col">
+            <article class="card">
+              <span class="chip chip--gold">01 · 게이트웨이 단말</span>
+              <h2 class="card__title">안드로이드 공기계 (7.0+)</h2>
+              <div class="clause-group">
+                <span class="clause">구형 안드로이드 폰·태블릿을</span>
+                <span class="clause">충전기와 Wi-Fi에 상시 연결합니다.</span>
+                <span class="clause">iOS는 알림 답장 중계가 불가합니다.</span>
+              </div>
+            </article>
+            <article class="card">
+              <span class="chip chip--gold">02 · 봇 전용 계정</span>
+              <h2 class="card__title">카카오톡 부계정 (고유 번호)</h2>
+              <div class="clause-group">
+                <span class="clause">본계정 정지 위험 예방을 위해</span>
+                <span class="clause">알뜰폰 유심·eSIM 부계정을 씁니다.</span>
+                <span class="clause">계정 수만큼 번호가 필요합니다.</span>
+              </div>
+            </article>
+            <article class="card">
+              <span class="chip chip--gold">03 · 알림 중계 앱</span>
+              <h2 class="card__title">메신저봇R (무료 APK)</h2>
+              <div class="clause-group">
+                <span class="clause">상단 푸시 알림을 포착해</span>
+                <span class="clause">GAS 웹훅으로 전달하는 앱입니다.</span>
+                <span class="clause">알림 접근 허용 권한이 필수입니다.</span>
+              </div>
+            </article>
+            <article class="card">
+              <span class="chip chip--gold">04 · 두뇌와 서버</span>
+              <h2 class="card__title">구글 계정 1개 (무료)</h2>
+              <div class="clause-group">
+                <span class="clause">AI Studio(Gemini 키)와</span>
+                <span class="clause">Apps Script(무료 서버) 및</span>
+                <span class="clause">캘린더·시트 도구를 통합 제공합니다.</span>
+              </div>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- View 5: 04 다중 연동 구조 시뮬레이터 & 4대 카드 -->
+      <section data-view-panel="simulator" class="view-panel" hidden aria-label="04 다중 연동 구조">
+        <div class="sim-layout">
+          <div class="toolbar no-print" role="group" aria-label="다중 연동 아키텍처 선택">
+            <button type="button" class="btn btn--compact tab-btn" data-mode="isolated" aria-pressed="true">방안 A · OS 공간 격리 (3계정)</button>
+            <button type="button" class="btn btn--compact tab-btn" data-mode="dual" aria-pressed="false">방안 B · 듀얼 핸들 분기 (2계정)</button>
+            <button type="button" class="btn btn--compact tab-btn" data-mode="multiroom" aria-pressed="false">방안 C · 1계정 다중 방 (무유심)</button>
+            <button type="button" class="btn btn--compact tab-btn" data-mode="official" aria-pressed="false">방안 D · 공식 카카오 API (R5)</button>
+            <button type="button" class="btn btn--compact step-btn" data-step="0" aria-pressed="true">1단계</button>
+            <button type="button" class="btn btn--compact step-btn" data-step="1" aria-pressed="false">2단계</button>
+            <button type="button" class="btn btn--compact step-btn" data-step="2" aria-pressed="false">3단계</button>
+            <button type="button" class="btn btn--compact step-btn" data-step="3" aria-pressed="false">4단계</button>
+            <button type="button" class="btn btn--compact step-btn" data-step="4" aria-pressed="false">5단계</button>
+          </div>
+
+          <div class="studio-grid">
+            <div id="arch-stage" class="arch-stage">
+              <div class="toolbar">
+                <span id="stage-mode-badge" class="chip chip--gold">방안 A · OS 공간 완전 격리형</span>
+                <strong id="stage-mode-title">프로필 샌드박스별 1:1 봇 세트 병렬 구동</strong>
+              </div>
+              <div id="arch-lanes-root" class="arch-lanes" aria-live="polite"></div>
+              <div id="pipeline-steps-root" class="pipeline-steps"></div>
+              <div id="sim-telemetry-root" class="sim-telemetry" aria-live="polite"></div>
+            </div>
+
+            <aside class="blueprint-panel" aria-label="청사진 및 4대 카드 인스펙터">
+              <div class="toolbar no-print" role="tablist" aria-label="인스펙터 탭">
+                <button type="button" class="btn btn--compact tab-btn" data-bp-tab="structure" role="tab" aria-pressed="true">구현 구조</button>
+                <button type="button" class="btn btn--compact tab-btn" data-bp-tab="cards" role="tab" aria-pressed="false">4대 카드 비교·검색</button>
+                <button type="button" class="btn btn--compact tab-btn" data-bp-tab="code" role="tab" aria-pressed="false">분기 코드</button>
+                <button type="button" class="btn btn--compact tab-btn" data-bp-tab="checklist" role="tab" aria-pressed="false">체크리스트</button>
+              </div>
+              <div id="blueprint-body-root" class="blueprint-body"></div>
+            </aside>
+          </div>
+        </div>
+      </section>
+
+      <!-- View 6: 05 5단계 구축법 -->
+      <section data-view-panel="howto" class="view-panel" hidden aria-label="05 5단계 구축법">
+        <div class="howto-grid">
+          <div id="howto-steps-nav" class="howto-step-list no-print" role="group" aria-label="구축 5단계 선택"></div>
+          <div id="howto-detail-root" class="howto-panel" aria-live="polite"></div>
+        </div>
+      </section>
+
+      <!-- View 7: 06 한계·주의사항 및 R5 -->
+      <section data-view-panel="governance" class="view-panel" hidden aria-label="06 한계와 R5 기준">
+        <div class="gov-layout">
+          <div class="table-wrap">
+            <table class="ir-table">
+              <thead>
+                <tr>
+                  <th scope="col">구현 아키텍처</th>
+                  <th scope="col">1기기 연동 규모</th>
+                  <th scope="col">핵심 분기 식별자</th>
+                  <th scope="col">권장 기기·리소스</th>
+                  <th scope="col">운영 리스크·정책 적합성</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>방안 A · OS 공간 완전 격리</strong></td>
+                  <td>계정 2~3개 (최대 4)</td>
+                  <td>프로필별 전용 웹훅 URL</td>
+                  <td>RAM 6~8GB 이상 공기계</td>
+                  <td>세션 충돌 최소 · 번호 N개 필수</td>
+                </tr>
+                <tr>
+                  <td><strong>방안 B · 듀얼 메신저 분기</strong></td>
+                  <td>계정 2개 (본캐+부캐)</td>
+                  <td>sbn.getUser() 핸들 분기</td>
+                  <td>삼성 갤럭시 + RAM 4GB+</td>
+                  <td>방 이름 중복 시 스크립트 분기 필수</td>
+                </tr>
+                <tr>
+                  <td><strong>방안 C · 단일 계정 다중 방</strong></td>
+                  <td>계정 1개 · 단톡방 N개</td>
+                  <td>room + sender 파라미터</td>
+                  <td>구형 안드로이드 7.0+ 충분</td>
+                  <td>추가 유심 불필요 · 가장 안정적</td>
+                </tr>
+                <tr>
+                  <td><strong>방안 D · 공식 비즈니스 API</strong></td>
+                  <td>계정·채널 무제한</td>
+                  <td>카카오 채널 ID + 서명 키</td>
+                  <td>공기계 불필요 (서버리스)</td>
+                  <td>MOA-Mini 헌법 R5 완벽 준수</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="grid-3col">
+            <article class="card">
+              <span class="chip chip--gold">제약 01 · 번호 인증과 무음방</span>
+              <h2 class="card__title">계정 수만큼 번호가 필요하고 무음방은 작동 불가합니다</h2>
+              <div class="clause-group">
+                <span class="clause">카카오톡은 전화번호 1개당 계정 1개만 생성할 수 있고</span>
+                <span class="clause">채팅방 알림이 꺼져 있거나 공기계 화면에 방이 열려 있으면</span>
+                <span class="clause">상단 푸시 알림이 뜨지 않아 메신저봇R이 반응하지 않습니다.</span>
+              </div>
+            </article>
+
+            <article class="card">
+              <span class="chip chip--warn">제약 02 · 메모리 LMK 방어</span>
+              <h2 class="card__title">다중 세트 상주 시 RAM 부족과 절전을 해제해야 합니다</h2>
+              <div class="clause-group">
+                <span class="clause">한 기기에 카톡과 메신저봇R을 3세트 이상 띄우면</span>
+                <span class="clause">안드로이드 메모리 관리(LMK)가 백그라운드 봇을 종료합니다.</span>
+                <span class="clause">RAM 6GB 이상 기기와 배터리 제한 없음 설정이 필수입니다.</span>
+              </div>
+            </article>
+
+            <article class="card">
+              <span class="chip chip--danger">제약 03 · MOA-Mini 헌법 R5</span>
+              <h2 class="card__title">도배 정지 위험이 있으며 MOA-Mini에서는 금지됩니다</h2>
+              <div class="clause-group">
+                <span class="clause">비공식 봇의 단기간 대량 응답은 계정 이용 제한 위험이 있고</span>
+                <span class="clause">MOA-Mini 헌법 R5는 공식 채널 API와 .txt 내보내기만 허용합니다.</span>
+                <span class="clause">실무 환경에는 방안 D 공식 웹훅 파이프라인을 적용하십시오.</span>
+              </div>
+            </article>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Band 4: Quiet Status Footer -->
+    <footer class="moa-footer--quiet no-print" role="contentinfo">
+      <span id="footer-slide-status">화면 1 / 7 · 통합 16:9 보드 (방향키 ←/→ 또는 상단 탭 전환)</span>
+      <span>ZERONATE TU &amp; MARTH v1.9 · Strict CSP Pure DOM · blog.naver.com/sayment/224433404457</span>
+    </footer>
+  </div>
+
+  <dialog id="detail-dialog" class="moa-dialog" aria-labelledby="dialog-title">
+    <div class="dialog-body">
+      <span id="dialog-badge" class="chip chip--gold">구축 절차 상세</span>
+      <h3 id="dialog-title" class="card__title">아키텍처 구축 단계</h3>
+      <div id="dialog-summary" class="clause-group"></div>
+      <ol id="dialog-steps" class="dialog-steps"></ol>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn--primary" data-action="apply-dialog-mode">이 구조를 시뮬레이터에 적용</button>
+        <button type="button" class="btn" data-dialog-close="true">닫기</button>
+      </div>
+    </div>
+  </dialog>
+</body>
+</html>

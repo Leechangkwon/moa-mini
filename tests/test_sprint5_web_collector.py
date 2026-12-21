@@ -10,7 +10,6 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 import pytest
-
 from apps.archive.search import search_archive
 from apps.connectors.collector import (
     collect_documents_for_department,

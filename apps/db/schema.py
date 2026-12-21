@@ -372,6 +372,167 @@ CREATE TABLE IF NOT EXISTS telegram_messages (
     PRIMARY KEY (chat_key, message_id)
 );
 
+CREATE TABLE IF NOT EXISTS market_categories (
+    category_code TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    sort_order INTEGER NOT NULL DEFAULT 100,
+    is_archived INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS market_datasets (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    dataset_kind TEXT NOT NULL,
+    category_code TEXT NOT NULL DEFAULT 'clinical_billing',
+    source_channel TEXT NOT NULL DEFAULT 'CSV·원장',
+    refresh_cycle TEXT NOT NULL DEFAULT '일별',
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    lifecycle_status TEXT NOT NULL DEFAULT 'active',
+    domain TEXT NOT NULL,
+    entity_id TEXT,
+    sensitivity TEXT NOT NULL,
+    contract_id TEXT NOT NULL DEFAULT '',
+    source_config_json TEXT NOT NULL DEFAULT '{}',
+    owner_dept_code TEXT NOT NULL DEFAULT '',
+    row_or_doc_count INTEGER NOT NULL DEFAULT 0,
+    dq_pass_rate REAL NOT NULL DEFAULT 100.0,
+    last_ingested_at TEXT,
+    lineage_sha256 TEXT NOT NULL DEFAULT '',
+    file_ext TEXT NOT NULL DEFAULT '',
+    bronze_rel_path TEXT NOT NULL DEFAULT '',
+    is_trashed INTEGER NOT NULL DEFAULT 0,
+    trashed_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS market_user_pins (
+    user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    dataset_id TEXT NOT NULL REFERENCES market_datasets(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, dataset_id)
+);
+
+CREATE TABLE IF NOT EXISTS market_recent_views (
+    user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    dataset_id TEXT NOT NULL REFERENCES market_datasets(id) ON DELETE CASCADE,
+    view_count INTEGER NOT NULL DEFAULT 1,
+    last_viewed_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, dataset_id)
+);
+
+CREATE TABLE IF NOT EXISTS market_custom_rows (
+    dataset_id TEXT NOT NULL REFERENCES market_datasets(id) ON DELETE CASCADE,
+    row_index INTEGER NOT NULL,
+    entity_id TEXT NOT NULL DEFAULT 'GLOBAL',
+    period_key TEXT NOT NULL DEFAULT '',
+    primary_amount REAL NOT NULL DEFAULT 0.0,
+    row_json TEXT NOT NULL,
+    _lineage_sha256 TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (dataset_id, row_index)
+);
+
+CREATE TABLE IF NOT EXISTS market_ingest_runs (
+    id TEXT PRIMARY KEY,
+    dataset_id TEXT NOT NULL REFERENCES market_datasets(id) ON DELETE CASCADE,
+    actor_user_id TEXT NOT NULL,
+    filename TEXT NOT NULL,
+    rows_accepted INTEGER NOT NULL DEFAULT 0,
+    rows_rejected INTEGER NOT NULL DEFAULT 0,
+    phi_redactions INTEGER NOT NULL DEFAULT 0,
+    dq_passed INTEGER NOT NULL DEFAULT 0,
+    dq_failed INTEGER NOT NULL DEFAULT 0,
+    lineage_sha256 TEXT NOT NULL DEFAULT '',
+    detail_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS market_dataset_grants (
+    dataset_id TEXT NOT NULL REFERENCES market_datasets(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    granted_by TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (dataset_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS archive_nodes (
+    id TEXT PRIMARY KEY,
+    parent_id TEXT REFERENCES archive_nodes(id) ON DELETE CASCADE,
+    node_kind TEXT NOT NULL,
+    name TEXT NOT NULL,
+    summary TEXT NOT NULL DEFAULT '',
+    owner_user_id TEXT NOT NULL,
+    visibility TEXT NOT NULL DEFAULT 'restricted',
+    dept_code TEXT NOT NULL DEFAULT '',
+    sensitivity TEXT NOT NULL DEFAULT 'L3_INTERNAL',
+    mime_type TEXT NOT NULL DEFAULT '',
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    current_version INTEGER NOT NULL DEFAULT 1,
+    is_locked INTEGER NOT NULL DEFAULT 0,
+    lineage_sha256 TEXT NOT NULL DEFAULT '',
+    file_ext TEXT NOT NULL DEFAULT '',
+    bronze_rel_path TEXT NOT NULL DEFAULT '',
+    is_trashed INTEGER NOT NULL DEFAULT 0,
+    trashed_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    content_json TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE TABLE IF NOT EXISTS archive_node_permissions (
+    node_id TEXT NOT NULL REFERENCES archive_nodes(id) ON DELETE CASCADE,
+    subject_type TEXT NOT NULL,
+    subject_id TEXT NOT NULL,
+    access_level TEXT NOT NULL,
+    granted_by TEXT NOT NULL,
+    expires_at TEXT,
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (node_id, subject_type, subject_id)
+);
+
+CREATE TABLE IF NOT EXISTS archive_node_revisions (
+    id TEXT PRIMARY KEY,
+    node_id TEXT NOT NULL REFERENCES archive_nodes(id) ON DELETE CASCADE,
+    version_no INTEGER NOT NULL,
+    is_original INTEGER NOT NULL DEFAULT 0,
+    snapshot_json TEXT NOT NULL,
+    edited_by TEXT NOT NULL,
+    change_note TEXT NOT NULL DEFAULT '',
+    lineage_sha256 TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS archive_node_pins (
+    user_id TEXT NOT NULL,
+    node_id TEXT NOT NULL REFERENCES archive_nodes(id) ON DELETE CASCADE,
+    sheet_idx INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, node_id)
+);
+
+CREATE TABLE IF NOT EXISTS archive_node_recents (
+    user_id TEXT NOT NULL,
+    node_id TEXT NOT NULL REFERENCES archive_nodes(id) ON DELETE CASCADE,
+    last_sheet_idx INTEGER NOT NULL DEFAULT 0,
+    viewed_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, node_id)
+);
+
+CREATE TABLE IF NOT EXISTS archive_node_search_index (
+    node_id TEXT PRIMARY KEY REFERENCES archive_nodes(id) ON DELETE CASCADE,
+    search_text TEXT NOT NULL DEFAULT '',
+    sheet_names_json TEXT NOT NULL DEFAULT '[]',
+    updated_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_archive_items_scope
     ON archive_items(sensitivity, entity_id, source_type, updated_at);
 
@@ -408,4 +569,62 @@ CREATE INDEX IF NOT EXISTS idx_tg_chats_dept
 
 CREATE INDEX IF NOT EXISTS idx_tg_msgs_chat_date
     ON telegram_messages(chat_key, msg_date, message_id);
+
+CREATE INDEX IF NOT EXISTS idx_market_datasets_kind
+    ON market_datasets(dataset_kind, domain, sensitivity);
+
+CREATE INDEX IF NOT EXISTS idx_market_ingest_runs_ds
+    ON market_ingest_runs(dataset_id, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_market_grants_user_exp
+    ON market_dataset_grants(user_id, expires_at);
+
+CREATE INDEX IF NOT EXISTS idx_market_recent_user_time
+    ON market_recent_views(user_id, last_viewed_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_market_custom_rows_ent
+    ON market_custom_rows(dataset_id, entity_id, period_key);
+
+CREATE INDEX IF NOT EXISTS idx_archive_nodes_parent
+    ON archive_nodes(parent_id, node_kind, name);
+
+CREATE INDEX IF NOT EXISTS idx_archive_nodes_owner
+    ON archive_nodes(owner_user_id, visibility, updated_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_archive_node_perms_subj
+    ON archive_node_permissions(subject_type, subject_id, expires_at);
+
+CREATE INDEX IF NOT EXISTS idx_archive_node_revs_node
+    ON archive_node_revisions(node_id, version_no DESC);
+
+CREATE INDEX IF NOT EXISTS idx_archive_node_recents_user
+    ON archive_node_recents(user_id, viewed_at DESC);
+
+CREATE TRIGGER IF NOT EXISTS trg_report_snapshots_immutable_update
+BEFORE UPDATE ON report_snapshots
+WHEN OLD.is_locked = 1
+BEGIN
+    SELECT RAISE(ABORT, 'locked_snapshot_immutable');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_report_snapshots_immutable_delete
+BEFORE DELETE ON report_snapshots
+WHEN OLD.is_locked = 1
+BEGIN
+    SELECT RAISE(ABORT, 'locked_snapshot_immutable');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_archive_items_immutable_update
+BEFORE UPDATE ON archive_items
+WHEN OLD.is_locked = 1
+BEGIN
+    SELECT RAISE(ABORT, 'locked_archive_item_immutable');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_archive_items_immutable_delete
+BEFORE DELETE ON archive_items
+WHEN OLD.is_locked = 1
+BEGIN
+    SELECT RAISE(ABORT, 'locked_archive_item_immutable');
+END;
 """

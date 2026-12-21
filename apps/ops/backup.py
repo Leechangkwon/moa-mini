@@ -31,7 +31,15 @@ def create_verified_sqlite_backup(
         finally:
             dst_conn.close()
 
-    sha256_hex = hashlib.sha256(backup_path.read_bytes()).hexdigest()
+    h = hashlib.sha256()
+    with backup_path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    sha256_hex = h.hexdigest()
+    try:
+        os.chmod(backup_path, 0o600)
+    except OSError:
+        pass
 
     verify_store = DatabaseStore(backup_path)
     with verify_store.connection() as v_conn:
@@ -47,8 +55,11 @@ def create_verified_sqlite_backup(
         "audit_chain_valid": bool(chain_result["valid"]),
         "audit_count": int(chain_result["count"]),
     }
+    per_manifest_path = backup_dir / f"{backup_path.stem}.manifest.json"
+    manifest_text = json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
+    per_manifest_path.write_text(manifest_text, encoding="utf-8", newline="\n")
     manifest_path = backup_dir / "backup-manifest.json"
-    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    manifest_path.write_text(manifest_text, encoding="utf-8", newline="\n")
 
     ok = integrity_result.lower() == "ok" and bool(chain_result["valid"])
     store.log_audit(
@@ -74,5 +85,6 @@ if __name__ == "__main__":
     app_paths = AppPaths.from_env(os.environ)
     db_store = DatabaseStore(app_paths.storage_dir / "moa_mini.db")
     db_store.init_schema()
-    res = create_verified_sqlite_backup(db_store, app_paths.storage_dir / "backups")
+    res = create_verified_sqlite_backup(db_store, app_paths.backups_dir)
     print(json.dumps(res, ensure_ascii=False, indent=2))
+    raise SystemExit(0 if res["verified"] else 1)

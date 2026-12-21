@@ -1,10 +1,10 @@
 """Zero-external-dependency core governance modules for MOA-Mini."""
 
 from apps.core.authz import (
+    SENSITIVITY_RESTRICTIVENESS,
     AuthzDecision,
     ResourceContext,
     Role,
-    SENSITIVITY_RESTRICTIVENESS,
     Sensitivity,
     UserPrincipal,
     build_visible_where_clause,

@@ -12,8 +12,8 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from apps.archive.scanner import ingest_raw_file
-from apps.connectors.base import save_cursor
-from apps.core.authz import Sensitivity
+from apps.connectors.base import get_cursor, save_cursor
+from apps.core.authz import Role, Sensitivity, UserPrincipal
 from apps.core.paths import AppPaths, nfc_name
 from apps.db.store import DatabaseStore, utc_iso
 
@@ -249,19 +249,34 @@ def _extract_from_zip_bytes(
         for info in zf.infolist():
             if info.is_dir():
                 continue
+            unix_mode = (info.external_attr >> 16) & 0o170000
+            if unix_mode == 0o120000:
+                raise ValueError("zip_symlink_blocked")
             posix = _validate_zip_member_path(info.filename)
             if "__MACOSX" in posix.parts:
                 continue
+            if posix.name.lower() == "vbaproject.bin" or posix.suffix.lower() in (".xlsm", ".docm", ".pptm"):
+                raise ValueError("zip_macro_payload_blocked")
             counts["files"] += 1
             if counts["files"] > max_files:
                 raise ValueError(f"zip_too_many_files:>{max_files}")
-            if info.file_size > max_uncompressed_bytes or (counts["bytes"] + info.file_size) > max_uncompressed_bytes:
+            remaining = max_uncompressed_bytes - counts["bytes"]
+            if remaining <= 0 or info.file_size > remaining:
                 raise ValueError(f"zip_size_limit_exceeded:>{max_uncompressed_bytes}")
 
-            member_bytes = zf.read(info.filename)
-            counts["bytes"] += len(member_bytes)
-            if counts["bytes"] > max_uncompressed_bytes:
-                raise ValueError(f"zip_size_limit_exceeded:>{max_uncompressed_bytes}")
+            chunks: list[bytes] = []
+            read_size = 0
+            with zf.open(info, mode="r") as member_fh:
+                while True:
+                    chunk = member_fh.read(min(65536, remaining - read_size + 1))
+                    if not chunk:
+                        break
+                    read_size += len(chunk)
+                    if read_size > remaining:
+                        raise ValueError(f"zip_size_limit_exceeded:>{max_uncompressed_bytes}")
+                    chunks.append(chunk)
+            member_bytes = b"".join(chunks)
+            counts["bytes"] += read_size
 
             ext = posix.suffix.lower()
             if ext == ".zip" and depth == 0:
@@ -833,3 +848,216 @@ def get_collector_stats(store: DatabaseStore) -> dict[str, int]:
         "dedup_blocked_count": int(run_row["dedup_total"]),
         "security_excluded_count": int(run_row["security_total"]),
     }
+
+
+_INBOX_DROP_EXTS: frozenset[str] = frozenset(
+    {".xlsx", ".xlsm", ".csv", ".tsv", ".md", ".markdown", ".txt", ".docx", ".pptx", ".pdf", ".png", ".jpg", ".jpeg", ".webp", ".gif"}
+)
+
+
+def get_incremental_sync_status(store: DatabaseStore, paths: AppPaths) -> dict[str, Any]:
+    """Return latest global incremental sync cursor and pending local inbox_drop file count."""
+    inbox_dir = paths.data_root / "inbox_drop"
+    inbox_files = 0
+    if inbox_dir.is_dir():
+        for p in inbox_dir.rglob("*"):
+            if p.is_file() and not p.name.startswith(".") and p.suffix.lower() in _INBOX_DROP_EXTS:
+                inbox_files += 1
+    with store.connection() as conn:
+        row = conn.execute(
+            "SELECT cursor_value, items_synced, status, updated_at FROM connector_cursors WHERE connector_name = 'incremental_sync:global' LIMIT 1"
+        ).fetchone()
+    return {
+        "last_synced_at": str(row["cursor_value"]) if row else "",
+        "items_synced": int(row["items_synced"]) if row else 0,
+        "status": str(row["status"]) if row else "never",
+        "inbox_dir": str(inbox_dir),
+        "inbox_file_count": inbox_files,
+    }
+
+
+def run_incremental_sync_cycle(
+    store: DatabaseStore,
+    paths: AppPaths,
+    *,
+    actor_user_id: str,
+    phi_salt: bytes,
+    notion_transport: Any = None,
+    telegram_transport: Any = None,
+) -> dict[str, Any]:
+    """Run one incremental sync cycle across local inbox_drop and configured Notion/Telegram connectors."""
+    from apps.connectors.notion import (
+        fetch_notion_accessible_pages_live,
+        fetch_notion_tree_live,
+        load_notion_token,
+    )
+    from apps.connectors.telegram import load_telegram_bot_token, sync_telegram_updates
+    from apps.connectors.user_connections import (
+        list_user_connections,
+        load_connection_secret,
+        mark_connection_synced,
+    )
+    from apps.market.drive_vault import create_drive_folder, get_archive_node, ingest_drive_file
+
+    ensure_default_departments(store)
+    actor = store.get_user_principal(actor_user_id)
+    if actor is None:
+        actor = UserPrincipal(
+            user_id=actor_user_id or "ceo",
+            role=Role.SUPER_ADMIN,
+            allowed_entities=frozenset({"*"}),
+            allowed_domains=frozenset({"*"}),
+            is_active=True,
+        )
+
+    inbox_dir = paths.data_root / "inbox_drop"
+    inbox_dir.mkdir(parents=True, exist_ok=True)
+    inbox_ingested = 0
+    inbox_skipped = 0
+    errors: list[str] = []
+
+    candidate_files = sorted(
+        p for p in inbox_dir.rglob("*")
+        if p.is_file() and not p.name.startswith(".") and p.suffix.lower() in _INBOX_DROP_EXTS
+    )
+    if candidate_files:
+        if get_archive_node(store, "fld_auto_inbox", include_content=False) is None:
+            create_drive_folder(
+                store,
+                actor,
+                name="[자동수집] 인박스 자료함",
+                summary="로컬 inbox_drop 폴더에서 SHA-256 중복 검사 후 자동 아카이빙된 자료",
+                visibility="internal",
+                explicit_id="fld_auto_inbox",
+            )
+        for fp in candidate_files:
+            rel_posix = fp.relative_to(inbox_dir).as_posix()
+            cursor_key = f"inbox_file:{rel_posix}"
+            raw_bytes = fp.read_bytes()
+            sha = hashlib.sha256(raw_bytes).hexdigest()
+            prev_sha = get_cursor(store, cursor_key)
+            if prev_sha == sha:
+                inbox_skipped += 1
+                continue
+            try:
+                ingest_drive_file(
+                    store,
+                    paths,
+                    actor,
+                    filename=fp.name,
+                    raw_bytes=raw_bytes,
+                    parent_id="fld_auto_inbox",
+                    visibility="internal",
+                    summary_override=f"자동수집 인박스 ({rel_posix})",
+                )
+                save_cursor(store, cursor_key, cursor_value=sha, items_synced=1, status="ok")
+                inbox_ingested += 1
+            except Exception as exc:
+                errors.append(f"inbox:{rel_posix}:{exc}")
+
+    notion_synced = 0
+    tg_synced = 0
+    shared_notion_tok = load_notion_token(paths)
+    if shared_notion_tok:
+        for dept in list_departments(store):
+            root_id = str(dept.get("notion_root_id") or "").strip()
+            if not root_id:
+                continue
+            try:
+                docs = fetch_notion_tree_live(root_id, token=shared_notion_tok, max_pages=30, transport=notion_transport)
+                res = collect_documents_for_department(
+                    store,
+                    paths,
+                    dept_code=str(dept["dept_code"]),
+                    source_mode="notion_auto_sync",
+                    actor_user_id=actor.user_id,
+                    documents=docs,
+                    salt=phi_salt,
+                )
+                notion_synced += int(res["inserted_count"]) + int(res["updated_count"])
+            except Exception as exc:
+                errors.append(f"notion_dept:{dept['dept_code']}:{exc}")
+
+    for u_row in store.list_users():
+        uid = str(u_row["user_id"])
+        for conn in list_user_connections(store, uid):
+            prov = str(conn.get("provider") or "")
+            cid = str(conn.get("id") or "")
+            d_code = str(conn.get("dept_code") or "").strip().lower()
+            tok = load_connection_secret(paths, uid, cid)
+            if not tok or not d_code:
+                continue
+            if prov == "notion":
+                try:
+                    rid = str(conn.get("root_resource_id") or "").strip()
+                    docs = (
+                        fetch_notion_tree_live(rid, token=tok, max_pages=30, transport=notion_transport)
+                        if rid
+                        else fetch_notion_accessible_pages_live(token=tok, max_pages=30, transport=notion_transport)
+                    )
+                    res = collect_documents_for_department(
+                        store,
+                        paths,
+                        dept_code=d_code,
+                        source_mode=f"auto_conn:{cid}",
+                        actor_user_id=uid,
+                        documents=docs,
+                        salt=phi_salt,
+                    )
+                    notion_synced += int(res["inserted_count"]) + int(res["updated_count"])
+                    mark_connection_synced(store, uid, cid, ok=True)
+                except Exception as exc:
+                    mark_connection_synced(store, uid, cid, ok=False, error=str(exc))
+                    errors.append(f"user_notion:{uid}:{exc}")
+            elif prov == "telegram":
+                try:
+                    flt = str(conn.get("root_resource_id") or "").strip() or None
+                    tg_res = sync_telegram_updates(
+                        store,
+                        paths,
+                        bot_token=tok,
+                        actor_user_id=uid,
+                        salt=phi_salt,
+                        filter_chat_key=flt,
+                        cursor_name=f"telegram_conn_{cid}",
+                        default_dept_code=d_code,
+                        auto_bind_dept=True,
+                        transport=telegram_transport,
+                    )
+                    tg_synced += int(tg_res.get("messages_saved") or 0)
+                    mark_connection_synced(store, uid, cid, ok=True)
+                except Exception as exc:
+                    mark_connection_synced(store, uid, cid, ok=False, error=str(exc))
+                    errors.append(f"user_tg:{uid}:{exc}")
+
+    shared_tg_tok = load_telegram_bot_token(paths)
+    if shared_tg_tok:
+        try:
+            tg_res = sync_telegram_updates(
+                store,
+                paths,
+                bot_token=shared_tg_tok,
+                actor_user_id=actor.user_id,
+                salt=phi_salt,
+                cursor_name="telegram_bot",
+                transport=telegram_transport,
+            )
+            tg_synced += int(tg_res.get("messages_saved") or 0)
+        except Exception as exc:
+            errors.append(f"telegram_shared:{exc}")
+
+    total_synced = inbox_ingested + notion_synced + tg_synced
+    now_iso = utc_iso()
+    status_code = "ok" if not errors else "partial"
+    save_cursor(store, "incremental_sync:global", cursor_value=now_iso, items_synced=total_synced, status=status_code)
+    summary = {
+        "inbox_ingested": inbox_ingested,
+        "inbox_skipped": inbox_skipped,
+        "notion_synced": notion_synced,
+        "telegram_synced": tg_synced,
+        "total_synced": total_synced,
+        "error_count": len(errors),
+        "last_synced_at": now_iso,
+    }
+    store.log_audit(actor.user_id, "incremental_sync_cycle", "connector", "global", f"allow:{status_code}", summary)
+    return summary

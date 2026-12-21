@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
+import os
 import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -11,11 +13,32 @@ from apps.core.authz import UserPrincipal
 from apps.db.store import DatabaseStore, parse_iso, utc_iso, utc_now
 
 OTP_TTL_MINUTES = 10
+OTP_MAX_ATTEMPTS = 5
 SUPPORTED_OTP_CHANNELS: frozenset[str] = frozenset({"jandi", "kakao"})
 
 
-def _hash_otp(otp_code: str) -> str:
-    return hashlib.sha256(otp_code.strip().encode("utf-8")).hexdigest()
+def _get_otp_pepper(store: DatabaseStore) -> bytes:
+    env_pepper = os.environ.get("MOA_OTP_PEPPER") or os.environ.get("PHI_SALT_HEX") or ""
+    if env_pepper.strip():
+        return env_pepper.strip().encode("utf-8")
+    pepper_path = store.db_path.parent / ".otp_pepper"
+    pepper_path.parent.mkdir(parents=True, exist_ok=True)
+    if pepper_path.is_file():
+        raw = pepper_path.read_bytes()
+        if len(raw) >= 32:
+            return raw
+    new_pepper = secrets.token_bytes(32)
+    pepper_path.write_bytes(new_pepper)
+    try:
+        os.chmod(pepper_path, 0o600)
+    except OSError:
+        pass
+    return new_pepper
+
+
+def _hash_otp(store: DatabaseStore, otp_code: str) -> str:
+    pepper = _get_otp_pepper(store)
+    return hmac.new(pepper, otp_code.strip().encode("utf-8"), hashlib.sha256).hexdigest()
 
 
 def issue_messenger_otp(
@@ -41,15 +64,21 @@ def issue_messenger_otp(
             raise ValueError("deny:account_expired")
 
     otp_code = f"{secrets.randbelow(1_000_000):06d}"
-    code_hash = _hash_otp(otp_code)
+    code_hash = _hash_otp(store, otp_code)
     expires_at = current + timedelta(minutes=OTP_TTL_MINUTES)
 
     sql = (
         "INSERT INTO messenger_otp_challenges "
-        "(code_hash, user_id, channel, expires_at, used_at, created_at) "
-        "VALUES (:code_hash, :user_id, :channel, :expires_at, NULL, :created_at)"
+        "(code_hash, user_id, channel, expires_at, used_at, attempts, created_at) "
+        "VALUES (:code_hash, :user_id, :channel, :expires_at, NULL, 0, :created_at)"
     )
-    with store.connection() as conn:
+    with store.write_connection() as conn:
+        # Invalidate older unused challenges for the same user+channel
+        conn.execute(
+            "UPDATE messenger_otp_challenges SET used_at = :now "
+            "WHERE user_id = :uid AND channel = :ch AND used_at IS NULL",
+            {"now": utc_iso(current), "uid": user.user_id, "ch": clean_channel},
+        )
         conn.execute(
             sql,
             {
@@ -93,27 +122,44 @@ def consume_messenger_otp(
         return (False, "deny:invalid_otp_request", None)
 
     current = now or utc_now()
-    code_hash = _hash_otp(clean_otp)
+    code_hash = _hash_otp(store, clean_otp)
+    now_iso = utc_iso(current)
 
     select_sql = (
-        "SELECT code_hash, user_id, channel, expires_at, used_at "
+        "SELECT code_hash, user_id, channel, expires_at, used_at, attempts "
         "FROM messenger_otp_challenges WHERE code_hash = :code_hash"
     )
-    with store.connection() as conn:
+    with store.write_connection() as conn:
         row = conn.execute(select_sql, {"code_hash": code_hash}).fetchone()
         if row is None or str(row["channel"]) != clean_channel:
+            conn.execute(
+                "UPDATE messenger_otp_challenges "
+                "SET attempts = attempts + 1, "
+                "used_at = CASE WHEN attempts + 1 >= :max_att THEN :now ELSE used_at END "
+                "WHERE channel = :ch AND used_at IS NULL",
+                {"max_att": OTP_MAX_ATTEMPTS, "now": now_iso, "ch": clean_channel},
+            )
             return (False, "deny:invalid_or_expired_otp", None)
         if row["used_at"] is not None:
             return (False, "deny:otp_already_used", None)
+        if int(row["attempts"] or 0) >= OTP_MAX_ATTEMPTS:
+            conn.execute(
+                "UPDATE messenger_otp_challenges SET used_at = :now WHERE code_hash = :chash AND used_at IS NULL",
+                {"now": now_iso, "chash": code_hash},
+            )
+            return (False, "deny:otp_locked", None)
         exp_dt = parse_iso(row["expires_at"])
         if exp_dt is None or current >= exp_dt:
             return (False, "deny:invalid_or_expired_otp", None)
 
         user_id = str(row["user_id"])
-        conn.execute(
-            "UPDATE messenger_otp_challenges SET used_at = :used_at WHERE code_hash = :code_hash",
-            {"used_at": utc_iso(current), "code_hash": code_hash},
+        cur = conn.execute(
+            "UPDATE messenger_otp_challenges SET used_at = :used_at "
+            "WHERE code_hash = :code_hash AND used_at IS NULL",
+            {"used_at": now_iso, "code_hash": code_hash},
         )
+        if cur.rowcount != 1:
+            return (False, "deny:otp_already_used", None)
         upsert_sql = (
             "INSERT INTO messenger_identities "
             "(channel, external_user_id, user_id, display_label, bound_at) "
@@ -130,7 +176,7 @@ def consume_messenger_otp(
                 "ext_uid": clean_ext_id,
                 "uid": user_id,
                 "label": display_label.strip()[:120],
-                "bound_at": utc_iso(current),
+                "bound_at": now_iso,
             },
         )
 

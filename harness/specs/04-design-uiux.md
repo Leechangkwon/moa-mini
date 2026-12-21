@@ -3,7 +3,7 @@
 ## 1. Core Principles
 - **UI never decides permissions**: Buttons/badges reflect convenience only; server `authz` gates every request.
 - **Zero external assets**: No external fonts, CSS, JS, or icon CDNs. Zero inline `style=""`, `<script>`, `on*` attributes, or `innerHTML`.
-- **One primary action per view/modal**: Exactly one `.btn` (primary black/theme fill) per screen or dialog header; secondary actions use `.btn--quiet` / `.btn--plain`, irreversible actions use `.btn--danger` with confirmation.
+- **One primary action per view/modal**: Exactly one `.btn--primary` per screen or dialog header; secondary actions use `.btn--quiet` / `.btn--plain`, irreversible actions use `.btn--danger` with confirmation.
 - **Korean-first clarity**: Action labels end in Korean verbs (e.g., `보고서 열기`, `스냅샷 잠금`, `승인 반영`), `word-break: keep-all` prevents mid-word breaks.
 - **Shared component CSS only**: Compose screens using shared primitives (`.panel`, `.card`, `.btn`, `.badge`, `.table-wrap`, `.toolbar`, `.modal`). Screen-specific CSS is limited to grid/column layout wrappers.
 
@@ -29,3 +29,8 @@
 - **Content-first quiet footer**: Do not duplicate header nav links in the footer; show a quiet single-line meta bar (`.moa-footer--quiet`, `12px`, `--muted`).
 - **Active state & busy state**: Mark active nav items with `aria-current="page"`, toggles with `aria-pressed`, async submits with `aria-busy="true"` + `disabled`.
 - **Native dialogs & IME**: Use `<dialog>` with `Escape` + focus restoration; guard all inputs/chats with `isComposing || keyCode === 229`.
+
+## 5. MVP Shared Shell & 5-Tier Button Contract
+- **Core Navigation Focus (<= 4 items)**: Top nav surfaces only `데이터 마켓` (`/market`), `폴더 자료함` (`/market/drive`), `데이터 수집` (`/market/collect`), and `계정 · 권한` (`/users`, `SUPER_ADMIN`/`EXECUTIVE` only). Default authenticated landing route is `/market` (`/` redirects internal users to `/market`; `/dashboard` preserves legacy KPI view). Omit unready `보고서·IR` nav link and floating `.fab-messenger` button.
+- **Unified Profile Popover**: Consolidate theme toggle (`TU 라이트` / `MARTH 다크`), high-contrast toggle, `/account`, `/users` shortcut, and `/logout` into a single right-side `<details class="nav-profile-menu">` popover alongside optional step-up reauth.
+- **5-Tier Button Hierarchy (`8px` `--r-ctl` / `6px` ribbon)**: Separate clickable actions (`.btn--primary` 1 per view/modal, `.btn`, `.btn--quiet`, `.btn--danger` / `.btn--danger-solid`, `.wb-tool-btn`) from non-clickable `.status-meta` indicators.

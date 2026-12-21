@@ -1,4 +1,4 @@
-"""Pure escaped HTML5 view templates matching TU Emerald & Champagne Gold (visual-ir-v3)."""
+"""Pure escaped HTML5 view templates matching ZERONATE TU & MARTH v1.9 design system."""
 
 from __future__ import annotations
 
@@ -63,22 +63,16 @@ def _fmt_krw(val: float) -> str:
 
 def _nav_links_for_role(role: Role) -> list[tuple[str, str]]:
     if role == Role.INVESTOR:
-        return [("/ir", "IR Data Room"), ("/archive", "공개 자료"), ("/account", "내 계정")]
+        return [("/ir", "IR Data Room"), ("/archive", "공개 자료")]
     if role == Role.EXTERNAL_PARTNER:
-        return [("/archive", "공유 자료"), ("/account", "내 계정")]
-    links: list[tuple[str, str]] = [
-        ("/", "홈 대시보드"),
-        ("/archive", "통합 자료실"),
-        ("/collector", "자료 수집기"),
-        ("/account", "내 계정·연동"),
-        ("/reports", "병원·경영 보고서"),
-        ("/evolve", "AI 자동개선"),
-        ("/messenger", "메신저·연동"),
+        return [("/market", "데이터 마켓"), ("/market/drive", "폴더 자료함")]
+    links = [
+        ("/market", "데이터 마켓"),
+        ("/market/drive", "폴더 자료함"),
+        ("/market/collect", "데이터 수집"),
     ]
     if role in (Role.SUPER_ADMIN, Role.EXECUTIVE):
-        links.append(("/users", "사용자 관리"))
-    if role in (Role.SUPER_ADMIN, Role.EXECUTIVE, Role.HQ_MANAGER):
-        links.append(("/ir", "IR Data Room"))
+        links.append(("/users", "계정 · 권한"))
     return links
 
 
@@ -93,8 +87,11 @@ def render_shell(
     body_html: str,
     banner_message: str | None = None,
     banner_kind: str = "ok",
+    lang: str = "ko",
+    fluid: bool = False,
+    app_shell: bool = False,
 ) -> str:
-    """Wrap page content in strict-CSP accessible MOA-Mini shell with visual-ir-v3 chrome."""
+    """Wrap page content in strict-CSP accessible MOA-Mini shell (ZERONATE TU & MARTH v1.9)."""
     nav_links_html = ""
     actions_html = ""
     reauth_dialog_html = ""
@@ -109,22 +106,48 @@ def render_shell(
             )
         nav_links_html = '<div class="moa-nav__links">' + "".join(link_tags) + "</div>"
 
-        reauth_label = "대외비 인증됨(15분)" if reauth_fresh else "대외비 재인증"
+        reauth_label = "● 대외비 인증됨(15분)" if reauth_fresh else "대외비 재인증"
         reauth_btn = (
-            f'<button type="button" class="btn btn--gold no-print" data-dialog-open="reauth-dialog">{_esc(reauth_label)}</button>'
+            f'<button type="button" class="btn btn--compact btn--gold no-print" data-dialog-open="reauth-dialog">{_esc(reauth_label)}</button>'
             if user.role in (Role.SUPER_ADMIN, Role.EXECUTIVE, Role.HQ_MANAGER)
+            else ""
+        )
+        initial_ch = (display_name or user.user_id or "U").strip()[:1].upper()
+        users_shortcut = (
+            '<a class="nav-popover-item" href="/users" role="menuitem">전사 사용자 · 초대 관리</a>'
+            if user.role in (Role.SUPER_ADMIN, Role.EXECUTIVE)
+            else ""
+        )
+        ir_shortcut = (
+            '<a class="nav-popover-item" href="/ir" role="menuitem">경영 · IR 브리핑 덱</a>'
+            if user.role in (Role.SUPER_ADMIN, Role.EXECUTIVE)
             else ""
         )
         actions_html = (
             '<div class="moa-nav__actions">'
-            '<button type="button" class="btn no-print" data-action="toggle-theme" aria-pressed="false">MARTH 다크</button>'
-            '<button type="button" class="btn no-print" data-action="toggle-contrast" aria-pressed="false">고대비</button>'
             + reauth_btn
-            + f'<a class="moa-nav__user" href="/account" title="내 계정 및 개인 연동 설정">{_esc(display_name)}</a>'
-            + '<form method="post" action="/logout" class="no-print">'
+            + '<details class="nav-profile-menu no-print" data-popover-menu="true">'
+            + '<summary class="btn btn--compact nav-profile-trigger">'
+            + f'<span class="monogram monogram--sm" aria-hidden="true">{_esc(initial_ch)}</span>'
+            + f'<span>{_esc(display_name)}</span>'
+            + '<span aria-hidden="true">▾</span>'
+            + "</summary>"
+            + '<div class="nav-popover-panel" role="menu">'
+            + '<div class="nav-popover-head">'
+            + f'<strong>{_esc(display_name)}</strong>'
+            + f'<span class="status-meta">{_esc(user.user_id)} · {_esc(user.role.value)}</span>'
+            + "</div>"
+            + '<button type="button" class="nav-popover-item" data-action="toggle-theme" aria-pressed="false" role="menuitem">테마: MARTH 다크로 전환</button>'
+            + '<button type="button" class="nav-popover-item" data-action="toggle-contrast" aria-pressed="false" role="menuitem">접근성: 고대비 모드</button>'
+            + '<a class="nav-popover-item" href="/account" role="menuitem">내 계정 · 개인 노션 연동</a>'
+            + ir_shortcut
+            + users_shortcut
+            + '<hr class="nav-popover-sep">'
+            + '<form method="post" action="/logout">'
             + f'<input type="hidden" name="csrf_token" value="{_esc(csrf_token)}">'
-            + '<button type="submit" class="btn">로그아웃</button>'
+            + '<button type="submit" class="nav-popover-item nav-popover-item--danger" role="menuitem">로그아웃</button>'
             + "</form>"
+            + "</div></details>"
             + "</div>"
         )
 
@@ -143,53 +166,24 @@ def render_shell(
             '<button type="button" class="btn" data-dialog-close="true">닫기</button>'
             "</div></form></dialog>"
         )
-
-        if user.role not in (Role.INVESTOR, Role.EXTERNAL_PARTNER):
-            fab_html = (
-                '<button type="button" class="fab-messenger no-print" data-dialog-open="quick-feedback-dialog">'
-                "빠른 피드백 · 질문"
-                "</button>"
-                '<dialog class="moa-dialog" id="quick-feedback-dialog" aria-labelledby="quick-fb-title">'
-                '<div class="eyebrow">QUICK FEEDBACK &amp; COMMAND</div>'
-                '<h3 id="quick-fb-title" class="card__title">10초 보고서·데이터 개선 요청</h3>'
-                '<p class="slide-lead">여기 남긴 의견은 AI 자동개선(/evolve) 대기열로 즉시 전달되어 5관문 검증을 거칩니다.</p>'
-                '<form method="post" action="/reports/feedback" class="stack" data-ime-safe="true">'
-                f'<input type="hidden" name="csrf_token" value="{_esc(csrf_token)}">'
-                '<div class="form-grid">'
-                '<div class="field"><label for="q-fb-tag">요청 유형</label>'
-                '<select id="q-fb-tag" name="tag">'
-                '<option value="narrative">요약·문구 개선</option>'
-                '<option value="kpi_formula">매출·KPI 산식 수정</option>'
-                '<option value="item_add">새 지표·자료 추가</option>'
-                '<option value="task">담당자 액션 지정</option>'
-                "</select></div>"
-                '<div class="field"><label for="q-fb-domain">영역</label>'
-                '<select id="q-fb-domain" name="domain">'
-                '<option value="dental">병원 진료·수납</option>'
-                '<option value="mso">MSO 본사 경영</option>'
-                '<option value="ir">글로벌 IR</option>'
-                "</select></div>"
-                "</div>"
-                '<div class="field"><label for="q-fb-note">요청 내용</label>'
-                '<textarea id="q-fb-note" name="note" rows="3" required placeholder="예: 강남점 비급여 매출 추이와 상담 동의율을 한눈에 보여주세요."></textarea></div>'
-                '<div class="row">'
-                '<button type="submit" class="btn btn--primary">개선 요청 보내기</button>'
-                '<a class="btn" href="/messenger">메신저 인박스 열기</a>'
-                '<button type="button" class="btn" data-dialog-close="true">닫기</button>'
-                "</div></form></dialog>"
-            )
+        fab_html = ""
     else:
         actions_html = (
             '<div class="moa-nav__actions">'
-            '<button type="button" class="btn no-print" data-action="toggle-theme" aria-pressed="false">MARTH 다크</button>'
-            '<button type="button" class="btn no-print" data-action="toggle-contrast" aria-pressed="false">고대비</button>'
+            '<details class="nav-profile-menu no-print" data-popover-menu="true">'
+            '<summary class="btn btn--quiet btn--compact">화면 설정 ▾</summary>'
+            '<div class="nav-popover-panel" role="menu">'
+            '<button type="button" class="nav-popover-item" data-action="toggle-theme" aria-pressed="false" role="menuitem">테마: MARTH 다크로 전환</button>'
+            '<button type="button" class="nav-popover-item" data-action="toggle-contrast" aria-pressed="false" role="menuitem">접근성: 고대비 모드</button>'
+            "</div></details>"
             "</div>"
         )
 
     banner_html = ""
     if banner_message:
         cls = "alert alert--danger" if banner_kind == "danger" else "alert alert--ok"
-        banner_html = f'<div class="{cls}" role="status">{_esc(banner_message)}</div>'
+        aria_role = "alert" if banner_kind == "danger" else "status"
+        banner_html = f'<div class="{cls}" role="{aria_role}">{_esc(banner_message)}</div>'
 
     footer_meta = (
         f"로그인: {_esc(display_name)} ({_esc(user.role.value)})"
@@ -197,11 +191,24 @@ def render_shell(
         else "로컬 합성 데모 모드 (비운영 격리 환경)"
     )
 
-    brand_href = "/ir" if (user and user.role == Role.INVESTOR) else ("/archive" if (user and user.role == Role.EXTERNAL_PARTNER) else "/")
+    brand_href = "/ir" if (user and user.role == Role.INVESTOR) else ("/market" if user else "/login")
+    main_cls = "container container--fluid stack" if fluid else "container stack"
+    body_cls = ' class="moa-app-body"' if app_shell else ""
+    nav_cls = "moa-nav moa-nav--slim" if app_shell else "moa-nav"
+    footer_html = (
+        ""
+        if app_shell
+        else (
+            '<footer class="moa-footer--quiet no-print" role="contentinfo">'
+            "<span>MOA-Mini · Mac mini Standalone Edition · Zero-PHI Silver/Gold Ledger</span>"
+            f"<span>{_esc(footer_meta)}</span>"
+            "</footer>"
+        )
+    )
 
     return (
         "<!DOCTYPE html>"
-        '<html lang="ko" data-theme="light" data-contrast="normal">'
+        f'<html lang="{_esc(lang if lang in ("ko", "en", "ja") else "ko")}" data-theme="light" data-contrast="normal">'
         "<head>"
         '<meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
@@ -210,8 +217,8 @@ def render_shell(
         f'<link rel="stylesheet" href="/assets/tokens.css?v={_asset_version("tokens.css")}">'
         f'<script type="module" src="/assets/app.js?v={_asset_version("app.js")}"></script>'
         "</head>"
-        "<body>"
-        '<header class="moa-nav" role="banner">'
+        f"<body{body_cls}>"
+        f'<header class="{nav_cls}" role="banner">'
         f'<a class="moa-nav__brand" href="{_esc(brand_href)}">'
         f'<img class="brand-logo-tu" src="/assets/logo-tu.svg?v={_asset_version("logo-tu.svg")}" alt="TU Dental Clinic">'
         f'<img class="brand-logo-marth" src="/assets/logo-marth.svg?v={_asset_version("logo-marth.svg")}" alt="MARTH">'
@@ -221,16 +228,13 @@ def render_shell(
         f"{nav_links_html}"
         f"{actions_html}"
         "</header>"
-        '<main class="container stack" role="main">'
+        f'<main class="{main_cls}" role="main">'
         f"{banner_html}"
         f"{body_html}"
         "</main>"
         f"{fab_html}"
         f"{reauth_dialog_html}"
-        '<footer class="moa-footer--quiet" role="contentinfo">'
-        "<span>MOA-Mini · Mac mini Standalone Edition · Zero-PHI Silver/Gold Ledger</span>"
-        f"<span>{_esc(footer_meta)}</span>"
-        "</footer>"
+        f"{footer_html}"
         "</body>"
         "</html>"
     )
@@ -242,7 +246,7 @@ def render_login_page(
     info_message: str | None = None,
     next_path: str = "",
 ) -> str:
-    """Render real enterprise authentication screen (zero hardcoded demo presets)."""
+    """Render unified, compact enterprise authentication card (zero dead hero card or redundant copy)."""
     banner = error_message or info_message
     banner_kind = "danger" if error_message else "ok"
     next_hidden = (
@@ -251,44 +255,42 @@ def render_login_page(
         else ""
     )
     body = (
-        '<section class="stack">'
-        '<div class="exec-hero auth-card">'
-        '<div class="row">'
-        f'<img class="brand-logo-tu" src="/assets/logo-tu.svg?v={_asset_version("logo-tu.svg")}" alt="TU Dental Clinic">'
+        '<section class="auth-unified-card" aria-labelledby="auth-login-heading">'
+        '<div class="auth-unified-card__brand">'
+        '<div class="auth-unified-card__brand-top">'
+        '<div class="auth-unified-card__logos">'
+        f'<img class="brand-logo-tu" src="/assets/logo-tu.svg?v={_asset_version("logo-tu.svg")}" alt="TU">'
         f'<img class="brand-logo-marth" src="/assets/logo-marth.svg?v={_asset_version("logo-marth.svg")}" alt="MARTH">'
-        '<span class="hero-kicker">TU · ZERONATE · ZERO-PHI ACCESS</span>'
-        '<span class="brand-seq">0 → 1 → 8 → ∞</span>'
+        '<span class="brand-divider" aria-hidden="true"></span>'
+        '<span class="auth-unified-card__wordmark">ZERONATE</span>'
         "</div>"
-        '<div class="brand-display">ZERONATE</div>'
-        '<h1 class="hero-title">치아는 지키고, 결과는 정확하게</h1>'
-        '<p class="hero-sub">개인별 계정으로 로그인한 뒤 내 Notion·사내 도구 연동을 연결해 부서별 중복 없이 안전하게 자료를 수집하고, 경영 보고서·IR Data Room을 운영합니다.</p>'
+        '<span class="auth-unified-card__badge">MOA-MINI</span>'
         "</div>"
-        '<section class="card slide-frame auth-card">'
-        '<div class="slide-accent-bar"></div>'
-        '<div class="eyebrow">INDIVIDUAL ACCOUNT · INVITE OR ADMIN-PROVISIONED</div>'
-        '<h2 class="slide-title">개인 계정 로그인</h2>'
-        '<p class="slide-lead">관리자가 발급한 개인 아이디(<code>/users</code>) 또는 1회용 초대 토큰(<code>/invite</code>)으로 등록한 계정으로 로그인하세요.</p>'
-        '<form method="post" action="/login" class="stack" data-ime-safe="true">'
+        '<h1 id="auth-login-heading" class="auth-unified-card__title">로그인</h1>'
+        "</div>"
+        '<form method="post" action="/login" class="auth-unified-card__body stack" data-ime-safe="true">'
         f"{next_hidden}"
         '<div class="field">'
-        '<label for="login-uid">개인 사용자 ID</label>'
-        '<input id="login-uid" name="user_id" type="text" required autocomplete="username" placeholder="발급받은 개인 아이디 입력">'
+        '<label for="login-uid">아이디</label>'
+        '<input id="login-uid" name="user_id" type="text" required autofocus autocomplete="username" placeholder="아이디 입력">'
         "</div>"
         '<div class="field">'
         '<label for="login-pw">비밀번호</label>'
-        '<input id="login-pw" name="password" type="password" required autocomplete="current-password">'
+        '<input id="login-pw" name="password" type="password" required autocomplete="current-password" placeholder="비밀번호 입력">'
         "</div>"
-        '<div class="field">'
-        '<label for="login-totp">TOTP 2차 인증 코드 (등록된 계정만 6자리 입력)</label>'
-        '<input id="login-totp" name="totp_code" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="선택 사항">'
+        '<details class="auth-totp-details">'
+        '<summary class="auth-totp-summary">2차 인증(TOTP) 코드 입력</summary>'
+        '<div class="field auth-totp-field">'
+        '<label for="login-totp" class="sr-only">TOTP 6자리 인증 코드</label>'
+        '<input id="login-totp" name="totp_code" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="6자리 인증 코드 (설정된 계정만)">'
         "</div>"
-        '<div class="row">'
-        '<button type="submit" class="btn btn--primary">로그인</button>'
-        '<button type="button" class="btn" data-toggle-pw="login-pw">비밀번호 보기</button>'
-        '<a class="btn" href="/invite">초대 토큰으로 계정 등록</a>'
+        "</details>"
+        '<button type="submit" class="btn btn--primary auth-submit-btn">로그인</button>'
+        '<div class="auth-unified-card__foot">'
+        '<button type="button" class="btn btn--quiet" data-toggle-pw="login-pw">비밀번호 보기</button>'
+        '<a class="btn btn--quiet" href="/invite">초대 토큰 등록</a>'
         "</div>"
         "</form>"
-        "</section>"
         "</section>"
     )
     return render_shell(
@@ -309,27 +311,35 @@ def render_invite_page(
     error_message: str | None = None,
     success_message: str | None = None,
 ) -> str:
-    """Render invite-only onboarding page (open self-signup is strictly prohibited)."""
+    """Render unified invite-only onboarding card (open self-signup is strictly prohibited)."""
     banner = error_message or success_message
     kind = "danger" if error_message else "ok"
     body = (
-        '<section class="card slide-frame auth-card">'
-        '<div class="slide-accent-bar"></div>'
-        '<div class="eyebrow">INVITE-ONLY ONBOARDING · ZERO OPEN SIGNUP</div>'
-        '<h1 class="slide-title">초대 전용 계정 등록</h1>'
-        '<p class="slide-lead">관리자가 발급한 1회용 초대 토큰으로만 계정을 생성할 수 있습니다.</p>'
-        '<form method="post" action="/invite" class="stack" data-ime-safe="true">'
+        '<section class="auth-unified-card" aria-labelledby="auth-invite-heading">'
+        '<div class="auth-unified-card__brand">'
+        '<div class="auth-unified-card__brand-top">'
+        '<div class="auth-unified-card__logos">'
+        f'<img class="brand-logo-tu" src="/assets/logo-tu.svg?v={_asset_version("logo-tu.svg")}" alt="TU">'
+        f'<img class="brand-logo-marth" src="/assets/logo-marth.svg?v={_asset_version("logo-marth.svg")}" alt="MARTH">'
+        '<span class="brand-divider" aria-hidden="true"></span>'
+        '<span class="auth-unified-card__wordmark">ZERONATE</span>'
+        "</div>"
+        '<span class="auth-unified-card__badge">INVITE ONLY</span>'
+        "</div>"
+        '<h1 id="auth-invite-heading" class="auth-unified-card__title">초대 계정 등록</h1>'
+        "</div>"
+        '<form method="post" action="/invite" class="auth-unified-card__body stack" data-ime-safe="true">'
         '<div class="field"><label for="inv-token">초대 토큰</label>'
-        '<input id="inv-token" name="invite_token" type="text" required placeholder="inv_..."></div>'
-        '<div class="field"><label for="inv-uid">신규 사용자 ID (영문/숫자/._- 3~40자)</label>'
-        '<input id="inv-uid" name="user_id" type="text" required autocomplete="username"></div>'
-        '<div class="field"><label for="inv-name">표시 이름</label>'
-        '<input id="inv-name" name="display_name" type="text" required></div>'
-        '<div class="field"><label for="inv-pw">비밀번호 (10자 이상)</label>'
-        '<input id="inv-pw" name="password" type="password" required minlength="10" autocomplete="new-password"></div>'
-        '<div class="row">'
-        '<button type="submit" class="btn btn--primary">계정 등록 완료</button>'
-        '<a class="btn" href="/login">로그인 화면으로</a>'
+        '<input id="inv-token" name="invite_token" type="text" required placeholder="발급받은 초대 토큰 (inv_...)"></div>'
+        '<div class="field"><label for="inv-uid">아이디</label>'
+        '<input id="inv-uid" name="user_id" type="text" required autocomplete="username" placeholder="영문·숫자 3~40자"></div>'
+        '<div class="field"><label for="inv-name">이름</label>'
+        '<input id="inv-name" name="display_name" type="text" required placeholder="표시 이름 입력"></div>'
+        '<div class="field"><label for="inv-pw">비밀번호</label>'
+        '<input id="inv-pw" name="password" type="password" required minlength="10" autocomplete="new-password" placeholder="10자 이상 입력"></div>'
+        '<button type="submit" class="btn btn--primary auth-submit-btn">계정 등록 완료</button>'
+        '<div class="auth-unified-card__foot">'
+        '<a class="btn btn--quiet" href="/login">← 로그인으로 돌아가기</a>'
         "</div>"
         "</form>"
         "</section>"
@@ -419,8 +429,9 @@ def render_home_page(
         f'<span class="chip">{_esc(audit_chip)}</span>'
         "</div>"
         '<div class="row">'
-        '<a class="btn btn--gold" href="/reports">병원·경영 보고서 열기</a>'
-        '<a class="btn" href="/archive">통합 자료실 검색</a>'
+        '<a class="btn btn--gold" href="/market">데이터 마켓 탐색</a>'
+        '<a class="btn" href="/market/collect">새 데이터 수집</a>'
+        '<a class="btn" href="/reports">병원·경영 보고서</a>'
         "</div>"
         "</section>"
         f'<section class="grid-4">{tiles_html}</section>'
@@ -434,22 +445,30 @@ def render_home_page(
         '<div>'
         '<div class="eyebrow">PLATFORM WORKSPACES</div>'
         '<h2 class="slide-title">MOA-Mini에서 바로 할 수 있는 5가지 핵심 업무</h2>'
-        '<p class="slide-lead">카드를 누르면 해당 작업 화면으로 바로 이동합니다.</p>'
+        '<p class="slide-lead">데이터 수집부터 웹 내 전용 뷰 탐색·추출·보고서까지 한 흐름으로 이동합니다.</p>'
         "</div>"
-        '<span class="slide-badge">로컬 데모 즉시 실행 중</span>'
+        '<span class="slide-badge">3D 권한 · Zero-PHI 가동 중</span>'
         "</div>"
         '<div class="feature-grid">'
-        '<a class="feature-card" href="/archive">'
+        '<a class="feature-card" href="/market">'
         '<div class="feature-card__top">'
-        '<h3 class="card__title">1. 통합 자료실 검색</h3>'
-        f'<span class="chip chip--gold">열람 가능 {int(counts.get("visible_docs", 0))}건</span>'
+        '<h3 class="card__title">1. 데이터 마켓 (뷰 탐색 · 추출)</h3>'
+        f'<span class="chip chip--gold">열람 가능 {int(counts.get("visible_docs", 0))}건+</span>'
         "</div>"
-        '<p class="feature-card__desc">Notion · Figma · 다우오피스 · 잔디 · 카톡 자료를 검색하고, 새 메모를 올리면 주민번호·연락처가 자동 마스킹됩니다.</p>'
-        '<span class="chip">자료실 이동 →</span>'
+        '<p class="feature-card__desc">수납·손익 테이블 그리드와 피벗 차트, 노션 위키 리더, 텔레그램·카톡 결정사항 타임라인을 웹에서 바로 보고 CSV·JSON·.md로 꺼냅니다.</p>'
+        '<span class="chip">데이터 마켓 열기 →</span>'
+        "</a>"
+        '<a class="feature-card" href="/market/collect">'
+        '<div class="feature-card__top">'
+        '<h3 class="card__title">2. 통합 데이터 수집</h3>'
+        '<span class="chip chip--gold">ODCS · PHI 자동검증</span>'
+        "</div>"
+        '<p class="feature-card__desc">엑셀·CSV 원장 업로드(환자 ID 자동 pt_ 가명화)부터 Notion·텔레그램·카톡 수집까지 한 입구에서 적재합니다.</p>'
+        '<span class="chip">데이터 수집 이동 →</span>'
         "</a>"
         '<a class="feature-card" href="/reports">'
         '<div class="feature-card__top">'
-        '<h3 class="card__title">2. 병원·경영 보고서 &amp; 시뮬레이터</h3>'
+        '<h3 class="card__title">3. 병원·경영 보고서 &amp; 시뮬레이터</h3>'
         f'<span class="chip chip--gold">스냅샷 {int(counts.get("snapshots", 0))}건</span>'
         "</div>"
         '<p class="feature-card__desc">병원 Daily Flash · MSO 월간 보드를 차트와 함께 보고, 단가·동의율·원가 슬라이더로 손익을 시뮬레이션합니다.</p>'
@@ -457,19 +476,11 @@ def render_home_page(
         "</a>"
         '<a class="feature-card" href="/evolve">'
         '<div class="feature-card__top">'
-        '<h3 class="card__title">3. AI 자동개선 (자가발전)</h3>'
+        '<h3 class="card__title">4. AI 자동개선 · 운영 도구</h3>'
         f'<span class="chip chip--gold">승인 대기 {int(counts.get("pending_proposals", 0))}건</span>'
         "</div>"
-        '<p class="feature-card__desc">보고서 피드백과 검색 누락 신호를 5관문 샌드박스 검증 후 대표님/팀장 승인 시 영구 규칙으로 반영합니다.</p>'
+        '<p class="feature-card__desc">보고서·데이터 개선 제안을 5관문 샌드박스 검증 후 승인 반영합니다.</p>'
         '<span class="chip">개선 콘솔 이동 →</span>'
-        "</a>"
-        '<a class="feature-card" href="/messenger">'
-        '<div class="feature-card__top">'
-        '<h3 class="card__title">4. 메신저·공식 커넥터</h3>'
-        f'<span class="chip chip--gold">연동 {int(counts.get("connectors", 0))}종</span>'
-        "</div>"
-        '<p class="feature-card__desc">잔디 슬래시 명령(/요약 · /찾기), 카톡 .txt 내보내기, 비즈채널 1회용 OTP, AI(MCP) 연동 상태를 관리합니다.</p>'
-        '<span class="chip">메신저 이동 →</span>'
         "</a>"
         f"{ir_card}"
         "</div>"
@@ -588,7 +599,7 @@ def render_archive_page(
         f'<span class="slide-badge">검색 결과 {len(items)}건</span>'
         "</div>"
         '<form method="get" action="/archive" class="toolbar" data-ime-safe="true">'
-        f'<input class="ctl" type="search" name="q" value="{_esc(query)}" placeholder="키워드 검색 (예: 제로네이트, 기공료, Emerald)">'
+        f'<input class="ctl" type="search" name="q" value="{_esc(query)}" placeholder="키워드 검색 (예: 제로네이트, 기공료, 매출)">'
         '<select class="ctl" name="source" aria-label="소스 필터">' + opts_html + "</select>"
         '<button type="submit" class="btn btn--primary">검색 실행</button>'
         '<a class="btn btn--gold no-print" href="/collector">부서별 수집기 →</a>'
@@ -737,6 +748,7 @@ def render_reports_page(
     reauth_fresh: bool,
     daily_snapshot: dict[str, Any] | None,
     monthly_snapshot: dict[str, Any] | None,
+    promoted_datasets: list[dict[str, Any]] | None = None,
     banner_message: str | None = None,
 ) -> str:
     """Render Clinic Daily Flash, Monthly Board, Live What-If Simulator, and 10s Feedback Chips."""
@@ -856,6 +868,54 @@ def render_reports_page(
         "</form></section>"
     )
 
+    ir_link_btn = (
+        '<a class="btn btn--gold" href="/ir">글로벌 IR Data Room →</a>'
+        if user.role in (Role.SUPER_ADMIN, Role.EXECUTIVE, Role.HQ_MANAGER)
+        else ""
+    )
+    refresh_bar = (
+        '<div class="card toolbar no-print">'
+        '<div class="row">'
+        '<form method="post" action="/reports/refresh" class="no-print">'
+        f'<input type="hidden" name="csrf_token" value="{_esc(csrf_token)}">'
+        '<button type="submit" class="btn btn--primary">실시간 마켓 원장으로 보고서 최신화</button>'
+        "</form>"
+        f"{ir_link_btn}"
+        "</div>"
+        '<span class="status-meta">Silver 수납·MSO 원장 및 데이터 마켓 발행 시트 기준</span>'
+        "</div>"
+    )
+
+    promo_list = promoted_datasets or []
+    if promo_list:
+        promo_rows = "".join(
+            "<tr>"
+            f'<td><strong>{_esc(ds["title"])}</strong></td>'
+            f'<td>{_esc(ds.get("owner_dept_name") or ds.get("owner_dept_code") or "-")} · {_esc(ds.get("source_channel") or "-")}</td>'
+            f'<td class="num">{int(ds.get("scoped_count") or ds.get("row_or_doc_count") or 0):,}행</td>'
+            f'<td>{_esc(ds.get("headline_metric") or "-")}</td>'
+            f'<td><a class="btn btn--compact" href="/market/{_esc(ds["id"])}">탐색기 열기 →</a></td>'
+            "</tr>"
+            for ds in promo_list
+        )
+        promoted_section = (
+            '<section class="card stack">'
+            '<div class="eyebrow">DATA MARKET · PROMOTED CUSTOM TABLES</div>'
+            '<h3 class="card__title">데이터 마켓 발행 정형 테이블 요약</h3>'
+            '<div class="table-wrap"><table class="ir-table">'
+            '<thead><tr><th>데이터셋</th><th>담당 · 출처</th><th class="num">규모</th><th>핵심 요약</th><th class="no-print">탐색</th></tr></thead>'
+            f"<tbody>{promo_rows}</tbody></table></div>"
+            "</section>"
+        )
+    else:
+        promoted_section = (
+            '<section class="card stack">'
+            '<div class="eyebrow">DATA MARKET · PROMOTED CUSTOM TABLES</div>'
+            '<h3 class="card__title">데이터 마켓 발행 정형 테이블 요약</h3>'
+            '<div class="notice-banner"><div>아직 데이터 마켓에 발행된 사용자 정의 정형 테이블이 없습니다. 폴더 자료함 시트에서 [데이터 활용 → 마켓 테이블로 발행]을 실행해 보세요.</div></div>'
+            "</section>"
+        )
+
     tabs_bar = (
         '<div class="tab-bar no-print" role="tablist" aria-label="보고서 보기 전환">'
         '<button type="button" class="btn tab-btn" role="tab" data-tab-target="all" aria-selected="true">전체 한눈에 보기</button>'
@@ -867,9 +927,11 @@ def render_reports_page(
 
     body = (
         '<div class="stack">'
+        f"{refresh_bar}"
         f"{tabs_bar}"
         f'<div data-tab-panel="daily">{daily_html}</div>'
         f'<div data-tab-panel="monthly">{monthly_html}</div>'
+        f"{promoted_section}"
         f"{sim_section}"
         f"{feedback_form}"
         "</div>"
@@ -970,7 +1032,7 @@ def render_evolve_page(
         f"<td>{_esc(s['status'])}</td>"
         "</tr>"
         for s in signals[:15]
-    )
+    ) or '<tr><td colspan="5">접수된 개선 신호가 없습니다. 보고서 피드백이나 검색 0건 신호가 여기에 모입니다.</td></tr>'
 
     mem_rows = "".join(
         "<tr>"
@@ -980,7 +1042,7 @@ def render_evolve_page(
         f"<td>{_esc(m['content'])}</td>"
         "</tr>"
         for m in memories[:20]
-    )
+    ) or '<tr><td colspan="4">누적 학습 메모리가 아직 없습니다.</td></tr>'
 
     body = (
         '<div class="stack">'
@@ -998,15 +1060,15 @@ def render_evolve_page(
         "</section>"
         '<section class="card stack">'
         '<h3 class="card__title">최근 접수된 개선 신호 (Feedback / Loop D / Zero-Hit)</h3>'
-        '<table class="ir-table"><thead><tr>'
+        '<div class="table-wrap"><table class="ir-table"><thead><tr>'
         "<th>태그</th><th>유입 경로</th><th>요청자</th><th>내용</th><th>상태</th>"
-        f"</tr></thead><tbody>{sig_rows}</tbody></table>"
+        f"</tr></thead><tbody>{sig_rows}</tbody></table></div>"
         "</section>"
         '<section class="card stack">'
         '<h3 class="card__title">누적 학습 메모리 (승인된 규칙 &amp; 반려된 주의 패턴)</h3>'
-        '<table class="ir-table"><thead><tr>'
+        '<div class="table-wrap"><table class="ir-table"><thead><tr>'
         "<th>유형</th><th>도메인</th><th>규칙명</th><th>내용</th>"
-        f"</tr></thead><tbody>{mem_rows}</tbody></table>"
+        f"</tr></thead><tbody>{mem_rows}</tbody></table></div>"
         "</section>"
         "</div>"
     )
@@ -1035,27 +1097,85 @@ def render_ir_page(
     banner_message: str | None = None,
 ) -> str:
     """Render Multilingual & Multi-Currency IR Data Room with immutable lock controls."""
+    ui_txt = {
+        "ko": {
+            "page_title": "글로벌 IR Data Room",
+            "krw": "원화 (KRW)",
+            "usd": "달러 (USD)",
+            "print": "A4 가로 인쇄 / PDF 저장",
+            "empty": "현재 조건에 해당하는 확정(Locked) IR 스냅샷이 없습니다.",
+            "lock": "스냅샷 영구 잠금 및 투자자 공개 (대외비 재인증 필요)",
+            "hist_title": "IR 스냅샷 잠금 및 실사(DD) 이력",
+            "col_id": "Snapshot ID",
+            "col_period": "기간",
+            "col_title": "제목",
+            "col_status": "상태",
+            "col_by": "승인자",
+            "st_locked": "확정 공개 (LOCKED)",
+            "st_draft": "초안 (DRAFT)",
+            "hist_empty": "생성된 IR 스냅샷 이력이 없습니다.",
+        },
+        "en": {
+            "page_title": "Global IR Data Room",
+            "krw": "KRW (₩)",
+            "usd": "USD ($)",
+            "print": "Print A4 Landscape / Save PDF",
+            "empty": "No locked IR snapshot matches the current selection.",
+            "lock": "Lock Permanently & Publish to Investors (Re-auth Required)",
+            "hist_title": "IR Snapshot Lock & Due Diligence History",
+            "col_id": "Snapshot ID",
+            "col_period": "Period",
+            "col_title": "Title",
+            "col_status": "Status",
+            "col_by": "Approved By",
+            "st_locked": "Published (LOCKED)",
+            "st_draft": "Draft (UNLOCKED)",
+            "hist_empty": "No IR snapshots recorded yet.",
+        },
+        "ja": {
+            "page_title": "グローバル IR データルーム",
+            "krw": "韓国ウォン (KRW)",
+            "usd": "米ドル (USD)",
+            "print": "A4横印刷 / PDF保存",
+            "empty": "現在の条件に一致する確定(LOCKED) IRスナップショットがありません。",
+            "lock": "永久ロックして投資家へ公開 (再認証必須)",
+            "hist_title": "IRスナップショット確定・DD履歴",
+            "col_id": "Snapshot ID",
+            "col_period": "期間",
+            "col_title": "タイトル",
+            "col_status": "状態",
+            "col_by": "承認者",
+            "st_locked": "確定公開 (LOCKED)",
+            "st_draft": "下書き (DRAFT)",
+            "hist_empty": "IRス냅ショット履歴がありません。",
+        },
+    }[lang if lang in ("ko", "en", "ja") else "ko"]
     lang_links = "".join(
-        f'<a class="btn{" btn--gold" if lang == code else ""}" href="/ir?lang={code}&amp;curr={_esc(currency)}">{label}</a>'
+        f'<a class="btn{" btn--gold" if lang == code else ""}"{" aria-current=\"page\"" if lang == code else ""} href="/ir?lang={code}&amp;curr={_esc(currency)}">{label}</a>'
         for code, label in (("ko", "한국어 (KO)"), ("en", "English (EN)"), ("ja", "日本語 (JA)"))
     )
     curr_links = "".join(
-        f'<a class="btn{" btn--gold" if currency == code else ""}" href="/ir?lang={_esc(lang)}&amp;curr={code}">{label}</a>'
-        for code, label in (("KRW", "원화 (KRW)"), ("USD", "달러 (USD)"))
+        f'<a class="btn{" btn--gold" if currency == code else ""}"{" aria-current=\"page\"" if currency == code else ""} href="/ir?lang={_esc(lang)}&amp;curr={code}">{label}</a>'
+        for code, label in (("KRW", ui_txt["krw"]), ("USD", ui_txt["usd"]))
     )
 
+    reports_link = (
+        '<a class="btn" href="/reports">내부 경영 보고서 (Daily · Monthly) →</a>'
+        if user.role in (Role.SUPER_ADMIN, Role.EXECUTIVE, Role.HQ_MANAGER)
+        else ""
+    )
     toolbar = (
         '<div class="card toolbar no-print">'
         f'<div class="row">{lang_links}</div>'
         f'<div class="row">{curr_links}</div>'
-        '<button type="button" class="btn" data-action="print-deck">A4 가로 인쇄 / PDF 저장</button>'
+        f'<div class="row">{reports_link}<button type="button" class="btn" data-action="print-deck">{_esc(ui_txt["print"])}</button></div>'
         "</div>"
     )
 
     snap_html = (
         active_snapshot["html_snapshot"]
         if active_snapshot is not None
-        else '<div class="notice-banner"><div>현재 조건에 해당하는 확정(Locked) IR 스냅샷이 없습니다.</div></div>'
+        else f'<div class="notice-banner"><div>{_esc(ui_txt["empty"])}</div></div>'
     )
 
     lock_controls = ""
@@ -1067,7 +1187,7 @@ def render_ir_page(
         lock_controls = (
             f'<form method="post" action="/ir/snapshots/{_esc(active_snapshot["id"])}/lock" class="row no-print">'
             f'<input type="hidden" name="csrf_token" value="{_esc(csrf_token)}">'
-            '<button type="submit" class="btn btn--gold">스냅샷 영구 잠금 및 투자자 공개 (대외비 재인증 필요)</button>'
+            f'<button type="submit" class="btn btn--primary">{_esc(ui_txt["lock"])}</button>'
             "</form>"
         )
 
@@ -1076,11 +1196,11 @@ def render_ir_page(
         f"<td>{_esc(s['id'])}</td>"
         f"<td>{_esc(s['period'])}</td>"
         f"<td>{_esc(s['title'])}</td>"
-        f"<td><span class=\"chip {'chip--ok' if (s['is_locked'] and s['is_ir_published']) else 'chip--gold'}\">{'확정 공개 (LOCKED)' if (s['is_locked'] and s['is_ir_published']) else '초안 (DRAFT)'}</span></td>"
+        f"<td><span class=\"chip {'chip--ok' if (s['is_locked'] and s['is_ir_published']) else 'chip--gold'}\">{_esc(ui_txt['st_locked'] if (s['is_locked'] and s['is_ir_published']) else ui_txt['st_draft'])}</span></td>"
         f"<td>{_esc(s.get('locked_by') or '-')}</td>"
         "</tr>"
         for s in all_snapshots
-    )
+    ) or f'<tr><td colspan="5">{_esc(ui_txt["hist_empty"])}</td></tr>'
 
     body = (
         '<div class="stack">'
@@ -1088,15 +1208,15 @@ def render_ir_page(
         f"{snap_html}"
         f"{lock_controls}"
         '<section class="card stack">'
-        '<h3 class="card__title">IR 스냅샷 잠금 및 실사(DD) 이력</h3>'
-        '<table class="ir-table"><thead><tr>'
-        "<th>Snapshot ID</th><th>기간</th><th>제목</th><th>상태</th><th>승인자</th>"
-        f"</tr></thead><tbody>{history_rows}</tbody></table>"
+        f'<h3 class="card__title">{_esc(ui_txt["hist_title"])}</h3>'
+        '<div class="table-wrap"><table class="ir-table"><thead><tr>'
+        f"<th>{_esc(ui_txt['col_id'])}</th><th>{_esc(ui_txt['col_period'])}</th><th>{_esc(ui_txt['col_title'])}</th><th>{_esc(ui_txt['col_status'])}</th><th>{_esc(ui_txt['col_by'])}</th>"
+        f"</tr></thead><tbody>{history_rows}</tbody></table></div>"
         "</section>"
         "</div>"
     )
     return render_shell(
-        title="글로벌 IR Data Room",
+        title=ui_txt["page_title"],
         active_path="/ir",
         user=user,
         display_name=display_name,
@@ -1104,6 +1224,7 @@ def render_ir_page(
         reauth_fresh=reauth_fresh,
         body_html=body,
         banner_message=banner_message,
+        lang=lang,
     )
 
 
@@ -1132,7 +1253,7 @@ def render_messenger_page(
         f"<td>{_esc(str(c.get('last_synced_at') or '-')[:19])}</td>"
         "</tr>"
         for c in connectors
-    )
+    ) or '<tr><td colspan="5">동기화된 커넥터 이력이 없습니다.</td></tr>'
 
     topic_rows = "".join(
         "<tr>"
@@ -1142,7 +1263,7 @@ def render_messenger_page(
         f"<td>{_esc(t.get('allowed_entity_id') or '전사')}</td>"
         "</tr>"
         for t in topics
-    )
+    ) or '<tr><td colspan="4">등록된 잔디 토픽이 없습니다.</td></tr>'
 
     identity_rows = "".join(
         "<tr>"
@@ -1174,7 +1295,7 @@ def render_messenger_page(
         f"<td>{_esc(t['description'])}</td>"
         "</tr>"
         for t in mcp_tools
-    )
+    ) or '<tr><td colspan="3">등록된 MCP 도구가 없습니다.</td></tr>'
 
     otp_banner = ""
     if issued_otp is not None:
@@ -1213,9 +1334,9 @@ def render_messenger_page(
         "</form>"
         '<a class="btn btn--gold no-print" href="/collector">부서별 Notion · 텔레그램 웹 수집기 열기 →</a>'
         "</div>"
-        '<table class="ir-table"><thead><tr>'
+        '<div class="table-wrap"><table class="ir-table"><thead><tr>'
         "<th>커넥터</th><th>상태</th><th>커서</th><th>최근 동기화</th><th>마지막 실행</th>"
-        f"</tr></thead><tbody>{connector_rows}</tbody></table>"
+        f"</tr></thead><tbody>{connector_rows}</tbody></table></div>"
         "</section>"
         '<section class="grid-2">'
         '<article class="card stack">'
@@ -1230,15 +1351,15 @@ def render_messenger_page(
         "</select></div>"
         '<button type="submit" class="btn btn--gold">6자리 1회용 OTP 발급</button>'
         "</form>"
-        '<table class="ir-table"><thead><tr>'
+        '<div class="table-wrap"><table class="ir-table"><thead><tr>'
         "<th>채널</th><th>외부 ID</th><th>내부 계정</th><th>연결 시각</th>"
-        f"</tr></thead><tbody>{identity_rows}</tbody></table>"
+        f"</tr></thead><tbody>{identity_rows}</tbody></table></div>"
         "</article>"
         '<article class="card stack">'
         '<h3 class="card__title">잔디 토픽 상한(Topic Ceiling) &amp; 명령 체험</h3>'
-        '<table class="ir-table"><thead><tr>'
+        '<div class="table-wrap"><table class="ir-table"><thead><tr>'
         "<th>Topic ID</th><th>토픽명</th><th>최대 등급</th><th>법인 제한</th>"
-        f"</tr></thead><tbody>{topic_rows}</tbody></table>"
+        f"</tr></thead><tbody>{topic_rows}</tbody></table></div>"
         '<form method="post" action="/messenger/jandi-sim" class="stack" data-ime-safe="true">'
         f'<input type="hidden" name="csrf_token" value="{_esc(csrf_token)}">'
         '<div class="field"><label for="sim-topic">대상 토픽</label>'
@@ -1272,9 +1393,9 @@ def render_messenger_page(
         "</section>"
         '<details class="card stack">'
         '<summary class="card__title">AI 클라이언트 연동 규격 (OAuth 2.1 + PKCE 스코프 제한 6대 FastMCP 도구)</summary>'
-        '<table class="ir-table"><thead><tr>'
+        '<div class="table-wrap"><table class="ir-table"><thead><tr>'
         "<th>도구명</th><th>필수 Scope</th><th>기능 및 서버 권한 경계</th>"
-        f"</tr></thead><tbody>{mcp_rows}</tbody></table>"
+        f"</tr></thead><tbody>{mcp_rows}</tbody></table></div>"
         "</details>"
         "</div>"
     )
@@ -1401,7 +1522,6 @@ def render_collector_page(
 
     api_sync_card = ""
     if user.role in (Role.SUPER_ADMIN, Role.EXECUTIVE, Role.HQ_MANAGER):
-        sync_btn_state = "" if (token_status.get("configured") and api_dept_options) else ""
         api_sync_card = (
             '<article class="card stack">'
             '<div class="feature-card__top">'
@@ -1420,7 +1540,7 @@ def render_collector_page(
             '<div class="field"><label for="api-max">1회 최대 수집 페이지</label>'
             '<input id="api-max" name="max_pages" type="number" min="1" max="100" value="30"></div>'
             "</div>"
-            f'<div class="row"><button type="submit" class="btn btn--gold"{sync_btn_state}>선택 부서 공용 API 수집 실행</button></div>'
+            '<div class="row"><button type="submit" class="btn btn--gold">선택 부서 공용 API 수집 실행</button></div>'
             "</form>"
             f"{token_admin_form}"
             "</details>"
@@ -1498,9 +1618,9 @@ def render_collector_page(
             f'<span class="chip">변경없음 {active_run["skipped_unchanged"]}건</span>'
             f'<span class="chip chip--danger">보안제외 {active_run["skipped_security"]}건</span>'
             "</div>"
-            '<table class="ir-table"><thead><tr>'
+            '<div class="table-wrap"><table class="ir-table"><thead><tr>'
             "<th>문서 제목</th><th>처리 결과</th><th>소유 부서 / 사유</th><th>바로가기</th>"
-            f"</tr></thead><tbody>{outcome_items}</tbody></table>"
+            f"</tr></thead><tbody>{outcome_items}</tbody></table></div>"
             "</section>"
         )
 
@@ -1528,8 +1648,8 @@ def render_collector_page(
         for item in registry_items
     ) or '<tr><td colspan="5">수집 원장에 등록된 문서가 아직 없습니다.</td></tr>'
 
-    dept_filter_links = '<a class="btn' + (" btn--primary" if not filter_dept else "") + '" href="/collector">전체 부서</a>' + "".join(
-        f'<a class="btn{" btn--primary" if filter_dept == d["dept_code"] else ""}" href="/collector?dept={_esc(d["dept_code"])}">{_esc(d["dept_name"])}</a>'
+    dept_filter_links = '<a class="btn' + (" btn--gold" if not filter_dept else " btn--quiet") + '"' + (' aria-current="page"' if not filter_dept else "") + ' href="/collector">전체 부서</a>' + "".join(
+        f'<a class="btn{" btn--gold" if filter_dept == d["dept_code"] else " btn--quiet"}"' + (' aria-current="page"' if filter_dept == d["dept_code"] else "") + f' href="/collector?dept={_esc(d["dept_code"])}">{_esc(d["dept_name"])}</a>'
         for d in departments[:6]
     )
 
@@ -1595,7 +1715,7 @@ def render_collector_page(
         f"{tg_sync_source_field}"
         f"{tg_default_dept_field}"
         '<div class="row">'
-        '<button type="submit" class="btn btn--primary">지금 텔레그램 동기화 실행</button>'
+        '<button type="submit" class="btn btn--gold">지금 텔레그램 동기화 실행</button>'
         '<a class="btn" href="/account">개인 텔레그램 봇 등록 →</a>'
         "</div></form>"
         if tg_sync_possible
@@ -1686,15 +1806,15 @@ def render_collector_page(
         '<div class="field"><label for="tg-exp-file">Telegram Export 파일 (<code>result.json</code> 또는 <code>.zip</code>, 최대 25MB)</label>'
         '<input id="tg-exp-file" name="telegram_export" type="file" accept=".json,.zip" required></div>'
         '<label class="row"><input type="checkbox" name="pseudonymize_speakers" value="1"> 화자 이름까지 <code>pt_xxxx</code>로 가명화 (기본: 팀원 이름 유지 · PHI만 자동 마스킹)</label>'
-        '<div class="row"><button type="submit" class="btn btn--primary">텔레그램 내보내기 중복검사 수집</button></div>'
+        '<div class="row"><button type="submit" class="btn btn--gold">텔레그램 내보내기 중복검사 수집</button></div>'
         "</form>"
         "</article>"
         "</div>"
         '<div class="stack">'
         '<h3 class="card__title">감지된 텔레그램 팀채팅방 · 부서 매핑 원장 (1 채팅방 = 1 전담 부서)</h3>'
-        '<table class="ir-table"><thead><tr>'
+        '<div class="table-wrap"><table class="ir-table"><thead><tr>'
         "<th>채팅방 / Chat Key</th><th>유형</th><th>메시지 · 최근 시각</th><th>매핑 부서</th><th>부서 지정 및 아카이빙 반영</th>"
-        f"</tr></thead><tbody>{tg_chat_rows}</tbody></table>"
+        f"</tr></thead><tbody>{tg_chat_rows}</tbody></table></div>"
         "</div>"
         "</section>"
     )
@@ -1749,29 +1869,29 @@ def render_collector_page(
         "</div>"
         '<div class="field"><label for="man-body">페이지 본문</label>'
         '<textarea id="man-body" name="body" rows="4" required placeholder="수집할 Notion 본문을 붙여넣으세요. 전화번호/이메일 등 개인정보는 저장 전 자동 마스킹됩니다."></textarea></div>'
-        '<div class="row"><button type="submit" class="btn btn--primary">중복 검사 후 부서 원장에 수집</button></div>'
+        '<div class="row"><button type="submit" class="btn btn--gold">중복 검사 후 부서 원장에 수집</button></div>'
         "</form></details>"
         f"{dept_manage_section}"
         '<section class="card stack">'
         '<h3 class="card__title">부서별 전용 Notion 루트 매핑 &amp; 보유 현황</h3>'
-        '<table class="ir-table"><thead><tr>'
+        '<div class="table-wrap"><table class="ir-table"><thead><tr>'
         "<th>부서 / 코드</th><th>보안 등급</th><th>법인 범위</th><th>전용 Notion 루트</th><th>고유 문서</th><th>최근 수집</th><th>자료실</th>"
-        f"</tr></thead><tbody>{dept_rows}</tbody></table>"
+        f"</tr></thead><tbody>{dept_rows}</tbody></table></div>"
         "</section>"
         '<section class="card stack">'
         '<h3 class="card__title">최근 수집 실행 리포트</h3>'
-        '<table class="ir-table"><thead><tr>'
+        '<div class="table-wrap"><table class="ir-table"><thead><tr>'
         "<th>부서</th><th>방식</th><th>실행자</th><th>적재 결과</th><th>중복/보안 차단 내역</th><th>실행 시각</th><th>리포트</th>"
-        f"</tr></thead><tbody>{run_rows}</tbody></table>"
+        f"</tr></thead><tbody>{run_rows}</tbody></table></div>"
         "</section>"
         '<section class="card stack">'
         '<div class="slide-header">'
         '<h3 class="card__title">부서별 고유 수집 원장 (Canonical Registry)</h3>'
         f'<div class="row">{dept_filter_links}</div>'
         "</div>"
-        '<table class="ir-table"><thead><tr>'
+        '<div class="table-wrap"><table class="ir-table"><thead><tr>'
         "<th>소유 부서</th><th>문서 제목</th><th>고유 ID</th><th>보안 등급</th><th>최근 수집 시각</th>"
-        f"</tr></thead><tbody>{reg_rows}</tbody></table>"
+        f"</tr></thead><tbody>{reg_rows}</tbody></table></div>"
         "</section>"
         "</div>"
     )
@@ -2013,7 +2133,7 @@ def render_account_page(
                 icon_cls = "svc-icon"
                 row_card_cls = "settings-row"
                 right_actions = (
-                    f'<button type="button" class="btn btn--primary" data-wizard-open="true" data-wizard-provider="{_esc(prov_key)}">연결하기 →</button>'
+                    f'<button type="button" class="btn btn--quiet" data-wizard-open="true" data-wizard-provider="{_esc(prov_key)}">연결하기 →</button>'
                 )
 
             badge_cls = "svc-card--connected" if is_connected else ""
@@ -2498,18 +2618,18 @@ def render_users_page(
             f'<form method="post" action="/users/{_esc(uid)}/update" class="stack" data-ime-safe="true">'
             f'<input type="hidden" name="csrf_token" value="{_esc(csrf_token)}">'
             '<div class="form-grid">'
-            f'<div class="field"><label>표시 이름</label><input name="display_name" type="text" required value="{_esc(u["display_name"])}"></div>'
-            f'<div class="field"><label>직책</label><input name="job_title" type="text" value="{_esc(u.get("job_title") or "")}"></div>'
-            f'<div class="field"><label>이메일</label><input name="email" type="email" value="{_esc(u.get("email") or "")}"></div>'
-            '<div class="field"><label>소속 부서</label><select name="dept_code">' + _dept_options(u_dept) + "</select></div>"
-            '<div class="field"><label>권한 (Role)</label><select name="role">' + _role_options(str(u["role"])) + "</select></div>"
-            '<div class="field"><label>계정 상태</label><select name="is_active">' + active_sel + "</select></div>"
+            f'<div class="field"><label for="{_esc(dlg_id)}-name">표시 이름</label><input id="{_esc(dlg_id)}-name" name="display_name" type="text" required value="{_esc(u["display_name"])}"></div>'
+            f'<div class="field"><label for="{_esc(dlg_id)}-job">직책</label><input id="{_esc(dlg_id)}-job" name="job_title" type="text" value="{_esc(u.get("job_title") or "")}"></div>'
+            f'<div class="field"><label for="{_esc(dlg_id)}-email">이메일</label><input id="{_esc(dlg_id)}-email" name="email" type="email" value="{_esc(u.get("email") or "")}"></div>'
+            f'<div class="field"><label for="{_esc(dlg_id)}-dept">소속 부서</label><select id="{_esc(dlg_id)}-dept" name="dept_code">' + _dept_options(u_dept) + "</select></div>"
+            f'<div class="field"><label for="{_esc(dlg_id)}-role">권한 (Role)</label><select id="{_esc(dlg_id)}-role" name="role">' + _role_options(str(u["role"])) + "</select></div>"
+            f'<div class="field"><label for="{_esc(dlg_id)}-active">계정 상태</label><select id="{_esc(dlg_id)}-active" name="is_active">' + active_sel + "</select></div>"
             "</div>"
             '<details class="tech-details">'
             "<summary>접근 법인 · 도메인 세부 범위</summary>"
             '<div class="form-grid">'
-            f'<div class="field"><label>법인 범위 (전체=*)</label><input name="allowed_entities" type="text" value="{_esc(ents_str)}"></div>'
-            f'<div class="field"><label>도메인 범위</label><input name="allowed_domains" type="text" value="{_esc(doms_str)}"></div>'
+            f'<div class="field"><label for="{_esc(dlg_id)}-ents">법인 범위 (전체=*)</label><input id="{_esc(dlg_id)}-ents" name="allowed_entities" type="text" value="{_esc(ents_str)}"></div>'
+            f'<div class="field"><label for="{_esc(dlg_id)}-doms">도메인 범위</label><input id="{_esc(dlg_id)}-doms" name="allowed_domains" type="text" value="{_esc(doms_str)}"></div>'
             "</div></details>"
             '<div class="row"><button type="submit" class="btn btn--primary">계정 정보·부서·권한 저장</button></div>'
             "</form>"
@@ -2517,9 +2637,9 @@ def render_users_page(
             '<h3 class="card__title">비밀번호 초기화 / 잠금 해제</h3>'
             f'<form method="post" action="/users/{_esc(uid)}/reset-password" class="stack" data-ime-safe="true">'
             f'<input type="hidden" name="csrf_token" value="{_esc(csrf_token)}">'
-            '<div class="field"><label>직접 지정할 비밀번호 (비우면 잠금해제만 실행)</label>'
-            '<input name="new_password" type="password" minlength="8" placeholder="8자 이상 입력 또는 아래 무작위 초기화"></div>'
-            '<label class="row"><input type="checkbox" name="must_change_password" value="1" checked> 다음 로그인 시 새 비밀번호 변경 강제</label>'
+            f'<div class="field"><label for="{_esc(dlg_id)}-newpw">직접 지정할 비밀번호 (비우면 잠금해제만 실행)</label>'
+            f'<input id="{_esc(dlg_id)}-newpw" name="new_password" type="password" minlength="8" placeholder="8자 이상 입력 또는 아래 무작위 초기화"></div>'
+            f'<label class="row" for="{_esc(dlg_id)}-mustpw"><input id="{_esc(dlg_id)}-mustpw" type="checkbox" name="must_change_password" value="1" checked> 다음 로그인 시 새 비밀번호 변경 강제</label>'
             '<div class="row">'
             '<button type="submit" class="btn btn--gold">지정 비번 / 잠금 해제</button>'
             '<button type="submit" name="mode" value="random_temp" class="btn btn--primary" formnovalidate>무작위 임시 비번 초기화</button>'
@@ -2560,6 +2680,7 @@ def render_users_page(
         '<div class="field"><label for="nu-doms">도메인 범위</label><input id="nu-doms" name="allowed_domains" type="text" value="ops,mso,dental"></div>'
         "</div></details>"
         '<label class="row"><input type="checkbox" name="must_change_password" value="1" checked> 최초 로그인 시 새 비밀번호 변경 강제</label>'
+        '<label class="row"><input type="checkbox" name="auto_dept_folder" value="1" checked> 소속 부서 공용 자료함 폴더 자동 생성 및 연결</label>'
         '<div class="row"><button type="submit" class="btn btn--primary">계정 생성</button></div>'
         "</form></div></dialog>"
     )
@@ -2568,9 +2689,10 @@ def render_users_page(
     if issued_invite is not None:
         invite_banner = (
             '<div class="notice-banner">'
-            f'<div><strong>1회용 초대 토큰 발급 완료</strong>: <code>{_esc(issued_invite["invite_token"])}</code> '
+            f'<div><strong>1회용 초대 토큰 발급 완료</strong>: <code id="issued-invite-tok">{_esc(issued_invite["invite_token"])}</code> '
             f'(역할: {_esc(issued_invite["role"])}, 만료: {_esc(str(issued_invite["expires_at"])[:19])}) '
             '— 전달받은 직원이 <code>/invite</code>에서 직접 아이디/비밀번호를 설정할 수 있습니다.</div>'
+            '<button type="button" class="btn btn--gold" data-copy-target="issued-invite-tok">복사</button>'
             "</div>"
         )
 
@@ -2607,8 +2729,8 @@ def render_users_page(
             '<div class="field"><label for="iv-max">최대 사용 횟수</label><input id="iv-max" name="max_uses" type="number" min="1" max="20" value="1"></div>'
             '<div class="row"><button type="submit" class="btn btn--gold">초대 토큰 발급</button></div>'
             "</form>"
-            '<table class="ir-table"><thead><tr><th>토큰</th><th>역할</th><th>사용</th><th>발급자</th><th>만료</th></tr></thead>'
-            f"<tbody>{invite_rows}</tbody></table>"
+            '<div class="table-wrap"><table class="ir-table"><thead><tr><th>토큰</th><th>역할</th><th>사용</th><th>발급자</th><th>만료</th></tr></thead>'
+            f"<tbody>{invite_rows}</tbody></table></div>"
             "</div></dialog>"
         )
 
